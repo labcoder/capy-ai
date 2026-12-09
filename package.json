@@ -1,5 +1,5 @@
 {
-  "name": "capy-ai",
+  "name": "@capy-ai/cli",
   "version": "0.0.1",
   "description": "A CLI and TUI for Capy (unofficial)",
   "license": "MIT",
