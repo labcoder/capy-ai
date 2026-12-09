@@ -1,0 +1,13 @@
+[package]
+name = "capy-ai"
+version = "0.0.1"
+edition = "2024"
+description = "A CLI and TUI for Capy (unofficial)"
+license = "MIT"
+repository = "https://github.com/labcoder/capy-ai"
+readme = "README.md"
+exclude = ["package.json"]
+
+[[bin]]
+name = "capy"
+path = "src/main.rs"

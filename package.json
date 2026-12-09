@@ -1,0 +1,8 @@
+{
+  "name": "capy-ai",
+  "version": "0.0.1",
+  "description": "A CLI and TUI for Capy (unofficial)",
+  "license": "MIT",
+  "repository": "github:labcoder/capy-ai",
+  "files": ["README.md"]
+}
