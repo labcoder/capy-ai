@@ -1427,3 +1427,251 @@ fn mission_density_toggle_borderless_split_and_inbox_backslash_newline() {
         MissionEffect::SendInboxReply { text, .. } if text == "line1\nline2"
     )));
 }
+
+fn mouse_click(column: u16, row: u16) -> crossterm::event::MouseEvent {
+    crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn mouse_scroll(column: u16, row: u16, up: bool) -> crossterm::event::MouseEvent {
+    crossterm::event::MouseEvent {
+        kind: if up {
+            crossterm::event::MouseEventKind::ScrollUp
+        } else {
+            crossterm::event::MouseEventKind::ScrollDown
+        },
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mission_mouse_hit_testing_tabs_sidebar_glyph_composer_inbox_slash_and_models() {
+    let mut state = MissionState::new(MissionView::Captains, Some("REXC".to_owned()), true);
+    let falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        1,
+        1,
+    );
+    let eagle = sample_captain("jam_cap_eagle", "Eagle", ThreadStatus::Idle, false, 0, 1);
+    let crew_thread = sample_thread(
+        "jam_crew_1",
+        "Ship V3.2",
+        ThreadStatus::Working,
+        Some(("jam_cap_falcon", "Falcon")),
+        Some(conv_ask("ask_1", "Confirm launch?")),
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon, eagle],
+            threads: vec![crew_thread],
+        },
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::ModelsLoaded(capy_api::models::ModelListResponse {
+            items: vec![capy_api::models::ModelEntry {
+                id: "google/gemini-4-hydrogen".to_owned(),
+                name: "Gemini 4 Hydrogen".to_owned(),
+                billing: "Capy API".to_owned(),
+                route: capy_api::models::ModelRoute::Capy,
+                reasoning_modes: vec![capy_api::models::ReasoningMode::High],
+                fast: true,
+                pro: false,
+                ultrafast: false,
+            }],
+            default: None,
+            default_model: Some("google/gemini-4-hydrogen".to_owned()),
+        }),
+    );
+
+    let mut fx = Vec::new();
+    let _ = state.tree.expand_captain("jam_cap_falcon");
+    state.activate_thread("jam_cap_falcon", &mut fx);
+
+    let theme = Theme::new(false, ColorSupport::None);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(120, 30)).expect("test term");
+    term.draw(|f| {
+        let _ = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw mission");
+
+    // 1. Click Eagle row body (not selected yet) -> selects Eagle & opens Eagle chat.
+    let eagle_hit = state
+        .layout
+        .tree_rows
+        .iter()
+        .find(|h| {
+            matches!(
+                state.tree.rows().get(h.row_idx),
+                Some(TreeRow::Captain { captain_id, .. }) if captain_id == "jam_cap_eagle"
+            )
+        })
+        .copied()
+        .expect("eagle row hit");
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(
+            eagle_hit.glyph_rect.right() + 2,
+            eagle_hit.rect.y,
+        )),
+    );
+    assert_eq!(state.active_thread_id.as_deref(), Some("jam_cap_eagle"));
+    assert_eq!(
+        state.chat.as_ref().map(|c| c.model_catalog.len()),
+        Some(1),
+        "live model catalog must propagate to newly activated threads"
+    );
+
+    // Redraw so cursor/layout updates, then click Eagle's glyph to expand.
+    term.draw(|f| {
+        let _ = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw eagle selected");
+    let fx_expand = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(eagle_hit.glyph_rect.x, eagle_hit.glyph_rect.y)),
+    );
+    assert!(state.tree.expanded_captains.contains("jam_cap_eagle"));
+    assert!(
+        fx_expand
+            .iter()
+            .any(|e| matches!(e, MissionEffect::LoadCaptainCrew(id) if id == "jam_cap_eagle"))
+    );
+
+    // Click Falcon's crew thread row -> activates jam_crew_1 immediately.
+    let crew_hit = state
+        .layout
+        .tree_rows
+        .iter()
+        .find(|h| {
+            matches!(
+                state.tree.rows().get(h.row_idx),
+                Some(TreeRow::CrewThread { thread_id, .. }) if thread_id == "jam_crew_1"
+            )
+        })
+        .copied()
+        .expect("crew row hit");
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(crew_hit.rect.x + 2, crew_hit.rect.y)),
+    );
+    assert_eq!(state.active_thread_id.as_deref(), Some("jam_crew_1"));
+    assert_eq!(state.focus, MissionFocus::Transcript);
+
+    // 2. Click Composer -> focuses Composer; type '/digest' + Enter -> opens Digest inspector.
+    term.draw(|f| {
+        let _ = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw crew chat");
+    let comp = state.chat.as_ref().expect("chat").layout.composer_area;
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(comp.x + 2, comp.y + 1)),
+    );
+    assert_eq!(state.focus, MissionFocus::Composer);
+
+    for ch in "/digest".chars() {
+        let _ = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let fx_digest = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(state.digest.open);
+    assert!(
+        fx_digest
+            .iter()
+            .any(|e| matches!(e, MissionEffect::LoadCaptainDigest(_)))
+    );
+
+    // Wheel over Sidebar moves tree cursor (not transcript scroll).
+    term.draw(|f| {
+        let _ = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw with digest");
+    let before_cursor = state.tree.cursor;
+    let sb = state.layout.sidebar_area;
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_scroll(sb.x + 2, sb.y + 2, true)),
+    );
+    assert_ne!(state.tree.cursor, before_cursor);
+
+    // 3. Click top view tabs '[2] Inbox', '[3] Overview', and '[1] Captains & Chat'.
+    let tab_inbox = state.layout.tab_inbox;
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(tab_inbox.x + 1, tab_inbox.y)),
+    );
+    assert_eq!(state.view, MissionView::Inbox);
+
+    term.draw(|f| {
+        let _ = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw inbox");
+    let (inbox_r0, idx0) = state.layout.inbox_rows[0];
+    assert_eq!(idx0, 0);
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(inbox_r0.x + 1, inbox_r0.y)),
+    );
+    assert_eq!(state.inbox_cursor, 0);
+
+    let tab_over = state.layout.tab_overview;
+    let fx_over = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(tab_over.x + 1, tab_over.y)),
+    );
+    assert_eq!(state.view, MissionView::Overview);
+    assert!(
+        fx_over
+            .iter()
+            .any(|e| matches!(e, MissionEffect::LoadOverview))
+    );
+
+    let tab_cap = state.layout.tab_captains;
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(tab_cap.x + 1, tab_cap.y)),
+    );
+    assert_eq!(state.view, MissionView::Captains);
+
+    // 4. Open Model Picker in Mission Control and click a model row.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('m'), KeyModifiers::ALT)),
+    );
+    term.draw(|f| {
+        let _ = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw mission model picker");
+    let (m_rect, m_idx) = state.layout.modal_rows[0];
+    assert_eq!(m_idx, 0);
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(m_rect.x + 2, m_rect.y)),
+    );
+    assert!(state.modal.is_none());
+    assert_eq!(
+        state
+            .chat
+            .as_ref()
+            .and_then(|c| c.selected_model.as_deref()),
+        Some("google/gemini-4-hydrogen")
+    );
+}

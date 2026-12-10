@@ -1544,3 +1544,478 @@ fn backslash_enter_inserts_newline_and_composer_footer_avoids_alt_lead() {
         AttachEffect::SendMessage { text, .. } if text == "first\nsecond"
     )));
 }
+
+fn mouse_click(column: u16, row: u16) -> crossterm::event::MouseEvent {
+    crossterm::event::MouseEvent {
+        kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn mouse_scroll(column: u16, row: u16, up: bool) -> crossterm::event::MouseEvent {
+    crossterm::event::MouseEvent {
+        kind: if up {
+            crossterm::event::MouseEventKind::ScrollUp
+        } else {
+            crossterm::event::MouseEventKind::ScrollDown
+        },
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn sample_69_models() -> capy_api::models::ModelListResponse {
+    let mut items = vec![
+        capy_api::models::ModelEntry {
+            id: "anthropic/claude-sonnet-4-6".to_owned(),
+            name: "Claude Sonnet 4.6".to_owned(),
+            billing: "Claude Sub".to_owned(),
+            route: capy_api::models::ModelRoute::MemberSeat,
+            reasoning_modes: vec![
+                capy_api::models::ReasoningMode::Low,
+                capy_api::models::ReasoningMode::High,
+            ],
+            fast: false,
+            pro: true,
+            ultrafast: false,
+        },
+        capy_api::models::ModelEntry {
+            id: "openai/gpt-5.4".to_owned(),
+            name: "GPT-5.4 Codex".to_owned(),
+            billing: "Codex plan".to_owned(),
+            route: capy_api::models::ModelRoute::MemberSeat,
+            reasoning_modes: vec![capy_api::models::ReasoningMode::Medium],
+            fast: false,
+            pro: false,
+            ultrafast: false,
+        },
+        capy_api::models::ModelEntry {
+            id: "google/gemini-4-hydrogen".to_owned(),
+            name: "Gemini 4 Hydrogen".to_owned(),
+            billing: "Capy API".to_owned(),
+            route: capy_api::models::ModelRoute::Capy,
+            reasoning_modes: vec![
+                capy_api::models::ReasoningMode::Low,
+                capy_api::models::ReasoningMode::High,
+            ],
+            fast: true,
+            pro: false,
+            ultrafast: false,
+        },
+    ];
+    for idx in 3..69 {
+        items.push(capy_api::models::ModelEntry {
+            id: format!("vendor/model-{idx:02}"),
+            name: format!("Catalog Model {idx:02}"),
+            billing: "Capy API".to_owned(),
+            route: capy_api::models::ModelRoute::Capy,
+            reasoning_modes: Vec::new(),
+            fast: false,
+            pro: false,
+            ultrafast: false,
+        });
+    }
+    capy_api::models::ModelListResponse {
+        items,
+        default: Some(capy_api::models::DefaultedModel {
+            model_id: "anthropic/claude-sonnet-4-6".to_owned(),
+            source: capy_api::models::ModelDefaultSource::Personal,
+            skipped: Vec::new(),
+        }),
+        default_model: None,
+    }
+}
+
+#[test]
+fn live_model_picker_loads_69_models_fuzzy_filters_id_and_name_and_scrolls() {
+    let mut state = AttachState::new("jam_01M9TESTTHREAD0000000001", false, true);
+    let _ = reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: Vec::new(),
+            subagents: Vec::new(),
+        },
+    );
+    let _ = reduce(&mut state, AttachAction::ModelsLoaded(sample_69_models()));
+    assert_eq!(state.model_catalog.len(), 69);
+
+    // Open Model Picker with Alt+M.
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('m'), KeyModifiers::ALT)),
+    );
+    assert!(matches!(state.modal, Some(ModalKind::ModelPicker { .. })));
+
+    let theme = Theme::new(false, ColorSupport::None);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(90, 26)).expect("test term");
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw model picker");
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("69 models"),
+        "screen:
+{screen}"
+    );
+    assert!(
+        screen.contains("[Claude Sub]"),
+        "screen:
+{screen}"
+    );
+    assert!(
+        screen.contains("● Claude Sonnet 4.6"),
+        "screen:
+{screen}"
+    );
+
+    // Scroll past row 14 (more than 12 visible rows) and verify viewport scrolls cleanly.
+    for _ in 0..16 {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Down, KeyModifiers::NONE)),
+        );
+    }
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw scrolled picker");
+    let scrolled_screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        scrolled_screen.contains("Catalog Model 16"),
+        "expected scrolled row 16 in viewport:
+{scrolled_screen}"
+    );
+
+    // Fuzzy filter by display name ("Hydro") and select google/gemini-4-hydrogen.
+    for ch in "Hydro".chars() {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let filtered_by_name = state.filtered_model_items("Hydro");
+    assert_eq!(filtered_by_name[0].id, "google/gemini-4-hydrogen");
+
+    // Fuzzy filter by ID abbreviation ("gpt54" -> openai/gpt-5.4).
+    let filtered_by_id = state.filtered_model_items("gpt54");
+    assert_eq!(filtered_by_id[0].id, "openai/gpt-5.4");
+
+    // Confirm "Hydro" -> selects google/gemini-4-hydrogen.
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(
+        state.selected_model.as_deref(),
+        Some("google/gemini-4-hydrogen")
+    );
+    assert!(state.modal.is_none());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn slash_typeahead_popup_completes_executes_escapes_and_occludes_kitty_images() {
+    let mut img_cfg = ImageConfig::for_tests();
+    img_cfg.caps.kitty_graphics = true;
+    let mut state = AttachState::new("jam_01M9TESTTHREAD0000000001", false, true)
+        .with_image_settings(ImageMode::Kitty, img_cfg);
+    let mut img_msg = sample_message("msg_img", MessageSource::Assistant, "Look below:", None);
+    img_msg.attachments.push(sample_image_attachment(
+        "file_img_slash",
+        "preview.png",
+        "image/png",
+        512.0,
+    ));
+    let _ = reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![img_msg],
+            subagents: Vec::new(),
+        },
+    );
+    let tiny = image::DynamicImage::new_rgba8(8, 8);
+    let _ = reduce(
+        &mut state,
+        AttachAction::ImageLoaded {
+            file_id: "file_img_slash".to_owned(),
+            image: std::sync::Arc::new(tiny),
+        },
+    );
+
+    // Focus composer and type '/'.
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('/'), KeyModifiers::NONE)),
+    );
+    assert!(state.is_slash_popup_open());
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(90, 18)).expect("test term");
+    let mut regions = widgets::FrameRegions::default();
+    term.draw(|f| {
+        regions = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw slash popup");
+    let popup_screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        popup_screen.contains("/model"),
+        "screen:
+{popup_screen}"
+    );
+    assert!(
+        popup_screen.contains("/compact"),
+        "screen:
+{popup_screen}"
+    );
+    assert!(
+        state.layout.slash_popup_area.bottom() <= state.layout.composer_area.y,
+        "slash popup must float directly above composer"
+    );
+    // Image behind the floating slash popup must be clipped/excluded!
+    assert!(
+        regions
+            .excluded_rects
+            .iter()
+            .all(|r| !r.intersects(state.layout.slash_popup_area)),
+        "Kitty image rects must not overlap slash popup"
+    );
+
+    // Type 'mo' -> navigate Down/Ctrl+N and Up/Ctrl+P -> Tab completes '/model '.
+    for ch in "mo".chars() {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let matches = state.slash_matches();
+    assert_eq!(matches[0], capy_ai::tui::slash::SlashCommand::Model);
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('n'), KeyModifiers::CONTROL)),
+    );
+    assert_eq!(state.slash_selected, 1);
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+    );
+    assert_eq!(state.slash_selected, 0);
+
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Tab, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.composer.lines(), &["/model "]);
+
+    // Type query 'hydro' + Enter -> opens Model Picker pre-filtered and sends zero chat messages!
+    for ch in "hydro".chars() {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let fx = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(
+        !fx.iter()
+            .any(|e| matches!(e, AttachEffect::SendMessage { .. }))
+    );
+    assert_eq!(state.composer.lines(), &[""]);
+    assert_eq!(
+        state.modal,
+        Some(ModalKind::ModelPicker {
+            query: "hydro".to_owned(),
+            selected: 0
+        })
+    );
+
+    // Close modal, return to composer, test unknown '/foo' + Esc escape hatch.
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    for ch in "/foo".chars() {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let fx_unknown = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(
+        !fx_unknown
+            .iter()
+            .any(|e| matches!(e, AttachEffect::SendMessage { .. })),
+        "unknown /foo must not send before Esc"
+    );
+    assert!(
+        state
+            .status_toast
+            .as_deref()
+            .is_some_and(|t| t.contains("Unknown command")),
+        "toast: {:?}",
+        state.status_toast
+    );
+
+    // First Esc dismisses popup while staying in Composer; Enter now sends '/foo' literally.
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.focus, Focus::Composer);
+    assert!(!state.is_slash_popup_open());
+    let fx_escaped = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(fx_escaped.iter().any(|e| matches!(
+        e,
+        AttachEffect::SendMessage { text, .. } if text == "/foo"
+    )));
+    let _ = reduce(
+        &mut state,
+        AttachAction::MessageSent {
+            receipt_id: "msg_1".to_owned(),
+            deduped: false,
+            was_conversation_ask: false,
+        },
+    );
+
+    // '/quit' executes immediately without sending a chat message.
+    for ch in "/quit".chars() {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let fx_quit = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(
+        !fx_quit
+            .iter()
+            .any(|e| matches!(e, AttachEffect::SendMessage { .. }))
+    );
+    assert!(state.should_quit);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn attach_mouse_click_hit_testing_and_wheel_routing() {
+    let mut state = AttachState::new("jam_01M9TESTTHREAD0000000001", true, true);
+    let _ = reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![sample_message(
+                "m1",
+                MessageSource::Assistant,
+                "Hello",
+                None,
+            )],
+            subagents: vec![sample_subagent(
+                "jam_sa_1",
+                "1",
+                "Worker",
+                SubagentStatus::Working,
+            )],
+        },
+    );
+    let _ = reduce(&mut state, AttachAction::ModelsLoaded(sample_69_models()));
+    assert_eq!(state.focus, Focus::Subagents);
+
+    let theme = Theme::new(false, ColorSupport::None);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(100, 26)).expect("test term");
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw attach");
+
+    // Click composer -> focuses Composer.
+    let comp = state.layout.composer_area;
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(mouse_click(comp.x + 2, comp.y + 1)),
+    );
+    assert_eq!(state.focus, Focus::Composer);
+
+    // Type '/comp' and redraw so slash popup rows populate, then click '/compact' row.
+    for ch in "/comp".chars() {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw slash popup");
+    let (slash_row_rect, _) = state.layout.slash_rows[0];
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(mouse_click(slash_row_rect.x + 1, slash_row_rect.y)),
+    );
+    assert_eq!(state.density, capy_ai::config::UiDensity::Compact);
+    assert_eq!(state.composer.lines(), &[""]);
+
+    // Click Transcript -> focuses Transcript.
+    let tx = state.layout.transcript_area;
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(mouse_click(tx.x + 1, tx.y + 1)),
+    );
+    assert_eq!(state.focus, Focus::Transcript);
+
+    // Click Subagent row 1 ('1 Worker') -> focuses that subagent stream.
+    let (sa_rect, sa_idx) = state.layout.subagent_rows[1];
+    assert_eq!(sa_idx, 1);
+    let fx_sa = reduce(
+        &mut state,
+        AttachAction::Mouse(mouse_click(sa_rect.x + 1, sa_rect.y)),
+    );
+    assert_eq!(state.focused_subagent_id.as_deref(), Some("jam_sa_1"));
+    assert!(fx_sa.iter().any(|e| matches!(
+        e,
+        AttachEffect::FocusSubagentStream(Some(id)) if id == "jam_sa_1"
+    )));
+
+    // Open Model Picker, draw, scroll down with wheel inside modal, then click second visible row.
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('m'), KeyModifiers::ALT)),
+    );
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw modal");
+    let modal_rect = state.layout.modal_area;
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(mouse_scroll(modal_rect.x + 2, modal_rect.y + 2, false)),
+    );
+    let (row1_rect, row1_idx) = state.layout.modal_rows[1];
+    assert_eq!(row1_idx, 1);
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(mouse_click(row1_rect.x + 1, row1_rect.y)),
+    );
+    assert_eq!(state.selected_model.as_deref(), Some("openai/gpt-5.4"));
+    assert!(state.modal.is_none());
+}
