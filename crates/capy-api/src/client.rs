@@ -263,6 +263,16 @@ impl CapyClient {
             .await
     }
 
+    pub(crate) async fn delete_json_body<B: Serialize + Sync, T: DeserializeOwned>(
+        &self,
+        segments: &[&str],
+        body: &B,
+        retry: RetryPolicy,
+    ) -> Result<T, ApiError> {
+        self.request_json(Method::DELETE, segments, &[], Some(body), retry)
+            .await
+    }
+
     async fn request_json<B: Serialize + Sync, T: DeserializeOwned>(
         &self,
         method: Method,

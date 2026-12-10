@@ -3,8 +3,10 @@
 pub mod captain;
 pub mod common;
 pub mod file;
+pub mod issue;
 pub mod message;
 pub mod project;
+pub mod review;
 pub mod subagent;
 pub mod thread;
 pub mod usage;
@@ -21,12 +23,26 @@ pub use file::{
     AttachmentDownload, AttachmentSource, FileUploadTarget, MAX_FILE_BYTES, MAX_MESSAGE_BYTES,
     MessageFile, ThreadAttachment, ThreadAttachmentPage, UploadFileSpec, validate_upload_specs,
 };
+pub use issue::{
+    CommentIssueRequest, CreateIssueRequest, Issue, IssueActor, IssueActorKind, IssueAssigneeInput,
+    IssueComment, IssueDetail, IssueFile, IssueLabel, IssueLabelRef, IssueLinkRequest,
+    IssuePriority, IssuePullRequest, IssuePullRequestState, IssueRelationKind, IssueState,
+    IssueStateRef, IssueStateType, IssueStatusFilter, IssueThread, IssueTimelineEvent,
+    IssueTimelineEventKind, ListIssuesQuery, UpdateIssueRequest,
+};
 pub use message::{
     AdmitReceipt, DeliveryMode, FeedbackRequest, FeedbackRequestState, Message, MessageAttachment,
     MessageAttachmentFile, MessageDriveReference, MessagePage, MessageSender,
     MessageSenderRelation, MessageSource, SendMessageRequest, ToolCallSummary,
 };
 pub use project::{Project, ProjectRepo, ProjectRepoMode};
+pub use review::{
+    AnchorSide, FindingCategory, FindingConfidence, FindingKind, FindingSeverity, FindingState,
+    FindingStatus, FindingStatusSource, FindingStatusUpdate, PullFinding, PullFindingGithubAnchor,
+    PullFindingMemory, PullFindingTelemetry, PullReviewRound, PullReviewRoundMemory,
+    PullReviewState, ReviewMemoryReason, ReviewMemorySelection, ReviewRoundStatus, ReviewStarted,
+    ReviewTier, ReviewTrigger, StartReviewRequest, UpdateFindingStatusesRequest,
+};
 pub use subagent::{Subagent, SubagentPage, SubagentStatus};
 pub use thread::{
     CreateThreadRequest, EnvironmentVariableWrite, FileThreadsResult, ListThreadsQuery,
@@ -34,4 +50,9 @@ pub use thread::{
     ThreadAskRequestKind, ThreadCaptain, ThreadLinearIssue, ThreadOutcome, ThreadOutcomeKind,
     ThreadStatus,
 };
-pub use usage::{ThreadUsage, UsageBalance, UsageTotals};
+pub use usage::{
+    ThreadUsage, UsageBalance, UsageDimensions, UsageDollars, UsageGranularity, UsageGroupBy,
+    UsageImageDollars, UsageItemType, UsageMemberDollars, UsageModelDollars, UsageReferenceDollars,
+    UsageReport, UsageReportQuery, UsageSeriesItem, UsageSeriesPage, UsageSeriesQuery,
+    UsageTokenTotals, UsageTotals,
+};
