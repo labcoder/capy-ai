@@ -693,8 +693,8 @@ fn renders_cleanly_at_120x36_and_64x24_with_credits_streaming_rail_tools_subagen
         "must render streaming blockquote rail"
     );
     assert!(
-        wide_text.contains("✓ bash"),
-        "must render committed tool pill"
+        wide_text.contains("▸ bash"),
+        "must render collapsed committed tool pill"
     );
     assert!(
         wide_text.contains("cargo test"),
@@ -1185,4 +1185,362 @@ fn runtime_g_toggles_image_mode_in_navigation_and_is_inert_in_composer() {
     );
     assert_eq!(state.image_mode, ImageMode::Auto);
     assert_eq!(state.composer.lines(), &["g"]);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn user_bubble_vs_unboxed_assistant_prose_and_streaming_rail_settlement() {
+    let mut state = AttachState::new("jam_bubbles", false, true);
+    let user_msg = sample_message(
+        "01M9U1",
+        MessageSource::User,
+        "Ship the visual overhaul",
+        None,
+    );
+    let tool_msg = sample_message(
+        "call_bash_1",
+        MessageSource::Tool,
+        "all 42 tests passed",
+        Some("bash"),
+    );
+    let asst_msg = sample_message(
+        "01M9A1",
+        MessageSource::Assistant,
+        "Done! Here is the summary:\n\n- Borderless panes\n- Clean bubbles\n\n> Calm craft wins.\n\n---",
+        None,
+    );
+
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![user_msg, tool_msg, asst_msg],
+            subagents: Vec::new(),
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(110, 34)).expect("term");
+    let mut regions = widgets::FrameRegions::default();
+    term.draw(|frame| {
+        regions = widgets::render(frame, &mut state, theme, &motion);
+    })
+    .expect("draw settled");
+
+    let buf = term.backend().buffer();
+    let screen = buffer_to_string(buf);
+
+    // User bubble: rounded card with "You" label and TrueColor tinted interior background.
+    assert!(
+        screen.contains("╭─ You"),
+        "user bubble top border missing:\n{screen}"
+    );
+    assert!(
+        screen.contains("Ship the visual overhaul"),
+        "user bubble text missing:\n{screen}"
+    );
+    let has_bubble_tint = (0..buf.area.height).any(|y| {
+        (0..buf.area.width).any(|x| buf.cell((x, y)).unwrap().bg == Color::Rgb(34, 41, 56))
+    });
+    assert!(
+        has_bubble_tint,
+        "user bubble must fill subtle TrueColor tint"
+    );
+
+    // Settled assistant prose: unboxed flush-left (no streaming bar), clean bullets,
+    // accent blockquote rail, and collapsed tool pill.
+    assert!(
+        !screen.contains("▍"),
+        "settled prose must not show streaming bar:\n{screen}"
+    );
+    assert!(regions.motion.streaming_rail.is_none());
+    assert!(
+        screen.contains("• Borderless panes"),
+        "unordered bullet missing:\n{screen}"
+    );
+    assert!(
+        screen.contains("▎ Calm craft wins."),
+        "blockquote accent rail missing:\n{screen}"
+    );
+    assert!(
+        screen.contains("▸ bash"),
+        "collapsed tool pill missing:\n{screen}"
+    );
+
+    // Press 't' to expand tool pill -> '▾ bash' with detail rail.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('t'), KeyModifiers::NONE)),
+    );
+    term.draw(|frame| {
+        let _ = widgets::render(frame, &mut state, theme, &motion);
+    })
+    .expect("draw expanded tools");
+    let expanded = buffer_to_string(term.backend().buffer());
+    assert!(
+        expanded.contains("▾ bash"),
+        "expanded tool pill missing:\n{expanded}"
+    );
+
+    // Active streaming preview shows calm accent ▍ rail and registers streaming_rail rect.
+    reduce(
+        &mut state,
+        AttachAction::StreamFrames(vec![StreamFrame {
+            raw: RawSseFrame {
+                event: "assistant".to_owned(),
+                id: None,
+                data: String::new(),
+            },
+            event: StreamEvent::Assistant(AssistantFrame {
+                call_id: "asst_stream".to_owned(),
+                text: "Streaming live tokens…".to_owned(),
+            }),
+        }]),
+    );
+    term.draw(|frame| {
+        regions = widgets::render(frame, &mut state, theme, &motion);
+    })
+    .expect("draw streaming");
+    let streaming_screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        streaming_screen.contains("▍"),
+        "active streaming rail missing:\n{streaming_screen}"
+    );
+    assert!(regions.motion.streaming_rail.is_some());
+}
+
+#[test]
+fn fenced_code_cards_highlight_rust_json_shell_and_unclosed_streaming_fence() {
+    use capy_ai::tui::widgets::code_block::{Language, TokenKind, tokenize_line};
+
+    let mut bc = false;
+    let rust_tokens = tokenize_line(Language::Rust, "pub fn main() { let x = 42; }", &mut bc);
+    assert!(
+        rust_tokens
+            .iter()
+            .any(|(t, k)| t == "pub" && *k == TokenKind::Keyword)
+    );
+    assert!(
+        rust_tokens
+            .iter()
+            .any(|(t, k)| t == "42" && *k == TokenKind::Number)
+    );
+
+    let json_tokens = tokenize_line(Language::Json, r#"{"density": "comfortable"}"#, &mut bc);
+    assert!(
+        json_tokens
+            .iter()
+            .any(|(t, k)| t == "\"density\"" && *k == TokenKind::Macro)
+    );
+    assert!(
+        json_tokens
+            .iter()
+            .any(|(t, k)| t == "\"comfortable\"" && *k == TokenKind::String)
+    );
+
+    let sh_tokens = tokenize_line(Language::Shell, "export MODE=$HOME # comment", &mut bc);
+    assert!(
+        sh_tokens
+            .iter()
+            .any(|(t, k)| t == "export" && *k == TokenKind::Keyword)
+    );
+    assert!(
+        sh_tokens
+            .iter()
+            .any(|(t, k)| t == "$HOME" && *k == TokenKind::Macro)
+    );
+    assert!(
+        sh_tokens
+            .iter()
+            .any(|(t, k)| t == "# comment" && *k == TokenKind::Comment)
+    );
+
+    let mut state = AttachState::new("jam_code", false, true);
+    let md = "Check this:\n\n```rust\nfn greet(name: &str) {\n    println!(\"hello\", name);\n}\n```\n\nAnd `inline_code`.";
+    let asst_msg = sample_message("01M9CODE", MessageSource::Assistant, md, None);
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![asst_msg],
+            subagents: Vec::new(),
+        },
+    );
+    reduce(
+        &mut state,
+        AttachAction::StreamFrames(vec![StreamFrame {
+            raw: RawSseFrame {
+                event: "assistant".to_owned(),
+                id: None,
+                data: String::new(),
+            },
+            event: StreamEvent::Assistant(AssistantFrame {
+                call_id: "asst_code_stream".to_owned(),
+                text: "```json\n{\"live\": true".to_owned(),
+            }),
+        }]),
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(100, 32)).expect("term");
+    term.draw(|frame| {
+        let _ = widgets::render(frame, &mut state, theme, &motion);
+    })
+    .expect("draw code cards");
+
+    let buf = term.backend().buffer();
+    let screen = buffer_to_string(buf);
+    assert!(
+        screen.contains("╭─ rust "),
+        "rust code card header missing:\n{screen}"
+    );
+    assert!(
+        screen.contains("╭─ json "),
+        "unclosed streaming json card missing:\n{screen}"
+    );
+    assert!(
+        screen.contains("inline_code"),
+        "inline code chip missing:\n{screen}"
+    );
+
+    let has_code_bg = (0..buf.area.height).any(|y| {
+        (0..buf.area.width).any(|x| buf.cell((x, y)).unwrap().bg == Color::Rgb(28, 32, 40))
+    });
+    let has_kw_fg = (0..buf.area.height).any(|y| {
+        (0..buf.area.width).any(|x| buf.cell((x, y)).unwrap().fg == Color::Rgb(198, 120, 221))
+    });
+    assert!(
+        has_code_bg,
+        "code card must use TrueColor dark card surface"
+    );
+    assert!(has_kw_fg, "code card must apply syntax keyword color");
+}
+
+#[test]
+fn comfortable_vs_compact_density_measure_cap_and_command_palette_toggle() {
+    use capy_ai::config::UiDensity;
+
+    let long_prose = "word ".repeat(35);
+    let mut state = AttachState::new("jam_density", false, true);
+    assert_eq!(state.density, UiDensity::Comfortable);
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![sample_message(
+                "01M9D1",
+                MessageSource::Assistant,
+                &long_prose,
+                None,
+            )],
+            subagents: Vec::new(),
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(160, 24)).expect("wide term");
+
+    term.draw(|frame| {
+        let _ = widgets::render(frame, &mut state, theme, &motion);
+    })
+    .expect("draw comfortable");
+    let comf_screen = buffer_to_string(term.backend().buffer());
+    let comf_prose_width = comf_screen
+        .lines()
+        .filter(|l| l.contains("word word"))
+        .map(|l| l.trim_end().chars().count())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        comf_prose_width <= 100,
+        "comfortable prose must cap measure (~96 cols), got {comf_prose_width}:\n{comf_screen}"
+    );
+
+    // Toggle density live via Command Palette.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char(':'), KeyModifiers::NONE)),
+    );
+    for ch in "density".chars() {
+        reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.density, UiDensity::Compact);
+    assert_eq!(state.status_toast.as_deref(), Some("Density: compact"));
+
+    term.draw(|frame| {
+        let _ = widgets::render(frame, &mut state, theme, &motion);
+    })
+    .expect("draw compact");
+    let compact_screen = buffer_to_string(term.backend().buffer());
+    let compact_prose_width = compact_screen
+        .lines()
+        .filter(|l| l.contains("word word"))
+        .map(|l| l.trim_end().chars().count())
+        .max()
+        .unwrap_or(0);
+    assert!(
+        compact_prose_width > 120,
+        "compact prose must utilize full width, got {compact_prose_width}:\n{compact_screen}"
+    );
+}
+
+#[test]
+fn backslash_enter_inserts_newline_and_composer_footer_avoids_alt_lead() {
+    let mut state = AttachState::new("jam_nl", false, true);
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.focus, Focus::Composer);
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(100, 24)).expect("term");
+    term.draw(|frame| {
+        let _ = widgets::render(frame, &mut state, theme, &motion);
+    })
+    .expect("draw composer");
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains(r"^J newline · \+Enter · ^C quit · ? help"),
+        "composer footer hint missing:\n{screen}"
+    );
+
+    for ch in r"first\".chars() {
+        reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let fx_nl = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(fx_nl.is_empty(), "backslash+Enter must not submit");
+    assert_eq!(state.composer.lines(), &["first", ""]);
+
+    for ch in "second".chars() {
+        reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let fx_send = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(fx_send.iter().any(|e| matches!(
+        e,
+        AttachEffect::SendMessage { text, .. } if text == "first\nsecond"
+    )));
 }
