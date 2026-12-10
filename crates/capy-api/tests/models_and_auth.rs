@@ -1,0 +1,261 @@
+use capy_api::ApiKey;
+use capy_api::models::{
+    Captain, CaptainAvatarKind, CaptainDigest, CaptainDigestPath, CrewRefusal, DeliveryMode,
+    Message, MessagePage, MessageSource, Project, ProjectRepoMode, Subagent, SubagentStatus,
+    Thread, ThreadAsk, ThreadAskKind, ThreadAskRequestKind, ThreadStatus, ThreadUsage,
+    UsageBalance, Visibility,
+};
+
+#[test]
+fn api_key_redacts_debug_and_display_and_validates_prefix() {
+    let key = ApiKey::new("capy_live_secret_token_12345").expect("valid key");
+    assert_eq!(format!("{key:?}"), "capy_***");
+    assert_eq!(format!("{key}"), "capy_***");
+    assert_eq!(key.as_str(), "capy_live_secret_token_12345");
+
+    assert!(ApiKey::new("").is_err());
+    assert!(ApiKey::new("capy_").is_err());
+    assert!(ApiKey::new("sk_not_capy").is_err());
+    assert!(ApiKey::new("capy_has space").is_err());
+    assert!(ApiKey::new("capy_has\nnewline").is_err());
+}
+
+#[test]
+fn thread_lenient_deserialization() {
+    let thread_json = r##"{
+        "id": "jam_01ABC",
+        "projectId": "proj_1",
+        "authorId": "user_1",
+        "previousAuthorId": null,
+        "title": "Fix retries",
+        "titleCustom": true,
+        "status": "super_future_status",
+        "archived": false,
+        "lastModelId": "google/gemini-4-hydrogen",
+        "queuedAt": null,
+        "linearIssue": { "key": "OSC-1598", "url": null, "extraField": 42 },
+        "pullRequestAuthor": "capy",
+        "usage": {
+            "llmCredits": 1.25,
+            "imageCredits": "Infinity",
+            "vmCredits": "-Infinity",
+            "totalCredits": "NaN"
+        },
+        "createdAt": "2026-12-10T00:00:00Z",
+        "updatedAt": "2026-12-10T01:00:00Z",
+        "lastActivityAt": null,
+        "hasUnreads": true,
+        "mentionCount": 2,
+        "owed": false,
+        "needsYou": true,
+        "ask": {
+            "key": "ask_1",
+            "kind": "feedback",
+            "requestKind": "future_request_kind",
+            "text": null,
+            "causeKey": null,
+            "unknownAskField": "ignored"
+        },
+        "crewNeedsYou": 1,
+        "participated": true,
+        "crewMentionCount": 0,
+        "captain": {
+            "jamId": "jam_cap_1",
+            "name": "Falcon",
+            "avatar": {
+                "kind": "emoji",
+                "value": "🦅",
+                "background": "#112233",
+                "extraAvatarProp": true
+            }
+        },
+        "crewCount": 3,
+        "member": true,
+        "subscribed": true,
+        "personal": false,
+        "visibility": "team_future",
+        "brandNewServerField": { "nested": [1, 2, 3] }
+    }"##;
+
+    let thread: Thread = serde_json::from_str(thread_json).expect("lenient thread parse");
+    assert_eq!(thread.id, "jam_01ABC");
+    assert_eq!(
+        thread.status,
+        ThreadStatus::Unknown("super_future_status".to_owned())
+    );
+    assert_eq!(
+        thread.visibility,
+        Some(Visibility::Unknown("team_future".to_owned()))
+    );
+    assert_eq!(thread.usage.llm_credits, 1.25);
+    assert!(
+        thread.usage.image_credits.is_infinite() && thread.usage.image_credits.is_sign_positive()
+    );
+    assert!(thread.usage.vm_credits.is_infinite() && thread.usage.vm_credits.is_sign_negative());
+    assert!(thread.usage.total_credits.is_nan());
+
+    let ask: ThreadAsk = thread.ask.expect("ask present");
+    assert_eq!(ask.kind, ThreadAskKind::Feedback);
+    assert_eq!(
+        ask.request_kind,
+        Some(ThreadAskRequestKind::Unknown(
+            "future_request_kind".to_owned()
+        ))
+    );
+    assert_eq!(ask.text, None);
+    assert_eq!(ask.cause_key, None);
+}
+
+#[test]
+fn captain_lenient_deserialization() {
+    let captain_json = r##"{
+        "id": "jam_cap_1",
+        "name": "Falcon",
+        "avatar": {
+            "kind": "vector_future",
+            "value": "falcon",
+            "background": "#000000"
+        },
+        "description": "Coordinates capy-ai",
+        "projectId": null,
+        "authorId": "user_1",
+        "previousAuthorId": null,
+        "title": "Falcon",
+        "titleCustom": false,
+        "status": "waiting",
+        "archived": false,
+        "lastModelId": null,
+        "queuedAt": null,
+        "linearIssue": null,
+        "pullRequestAuthor": null,
+        "usage": { "llmCredits": 0, "imageCredits": 0, "vmCredits": 0, "totalCredits": 0 },
+        "createdAt": "2026-12-10T00:00:00Z",
+        "updatedAt": "2026-12-10T00:00:00Z",
+        "lastActivityAt": null,
+        "hasUnreads": false,
+        "mentionCount": 0,
+        "owed": false,
+        "member": true,
+        "crewCount": 4,
+        "extraCaptainField": "ok"
+    }"##;
+
+    let captain: Captain = serde_json::from_str(captain_json).expect("lenient captain parse");
+    assert_eq!(captain.name, "Falcon");
+    assert_eq!(captain.status, ThreadStatus::Waiting);
+    assert_eq!(
+        captain.avatar.kind,
+        CaptainAvatarKind::Unknown("vector_future".to_owned())
+    );
+    assert_eq!(captain.crew_count, 4);
+
+    let digest: CaptainDigest = serde_json::from_str(
+        r#"{"path":"NOTES.md","markdown":null,"updatedAt":"2026-12-10T00:00:00Z","extra":1}"#,
+    )
+    .expect("digest parse");
+    assert_eq!(digest.path, Some(CaptainDigestPath::Notes));
+    assert_eq!(digest.markdown, None);
+}
+
+#[test]
+fn usage_balance_and_special_floats_roundtrip() {
+    let unlimited: UsageBalance = serde_json::from_str(
+        r#"{"currency":"USD","remainingDollars":null,"unlimited":true,"periodStart":null,"periodEnd":null,"future":true}"#,
+    )
+    .expect("unlimited usage balance");
+    assert!(unlimited.unlimited);
+    assert_eq!(unlimited.remaining_dollars, None);
+
+    let inf_bal: UsageBalance = serde_json::from_str(
+        r#"{"currency":"USD","remainingDollars":"Infinity","unlimited":false,"periodStart":"2026-12-01T00:00:00Z","periodEnd":"2027-01-01T00:00:00Z"}"#,
+    )
+    .expect("infinity balance");
+    assert!(inf_bal.remaining_dollars.unwrap().is_infinite());
+
+    let usage = ThreadUsage {
+        llm_credits: f64::INFINITY,
+        image_credits: f64::NEG_INFINITY,
+        vm_credits: f64::NAN,
+        total_credits: 4.5,
+    };
+    let encoded = serde_json::to_string(&usage).expect("serialize special floats");
+    assert!(encoded.contains("\"Infinity\""));
+    assert!(encoded.contains("\"-Infinity\""));
+    assert!(encoded.contains("\"NaN\""));
+    let decoded: ThreadUsage = serde_json::from_str(&encoded).expect("roundtrip special floats");
+    assert!(decoded.llm_credits.is_infinite() && decoded.llm_credits.is_sign_positive());
+    assert!(decoded.image_credits.is_infinite() && decoded.image_credits.is_sign_negative());
+    assert!(decoded.vm_credits.is_nan());
+    assert_eq!(decoded.total_credits, 4.5);
+}
+
+#[test]
+fn enums_and_subagent_and_message_pages_handle_unknown_variants() {
+    let project: Project = serde_json::from_str(
+        r#"{
+            "id": "proj_1",
+            "name": "Rex Capy",
+            "description": null,
+            "code": "REXC",
+            "visibility": "org",
+            "repos": [{ "repoFullName": "labcoder/capy-ai", "baseBranch": "main", "mode": "on_demand" }],
+            "createdAt": "2026-12-01T00:00:00Z",
+            "updatedAt": "2026-12-10T00:00:00Z"
+        }"#,
+    )
+    .expect("project parse");
+    assert_eq!(
+        project.repos[0].mode,
+        ProjectRepoMode::Unknown("on_demand".to_owned())
+    );
+
+    let msg_page: MessagePage = serde_json::from_str(
+        r#"{
+            "items": [{
+                "id": "msg_1",
+                "source": "system_notice",
+                "calls": [{ "tool": "bash", "durationMs": "NaN" }],
+                "text": "ok",
+                "createdAt": "2026-12-10T00:00:00Z"
+            }],
+            "cursor": null
+        }"#,
+    )
+    .expect("message page parse");
+    let msg: &Message = &msg_page.items[0];
+    assert_eq!(
+        msg.source,
+        MessageSource::Unknown("system_notice".to_owned())
+    );
+    assert!(msg.calls[0].duration_ms.is_nan());
+    assert_eq!(msg_page.before_cursor, None);
+
+    let subagent: Subagent = serde_json::from_str(
+        r#"{
+            "id": "jam_sub_1",
+            "threadId": "jam_1",
+            "parentId": "jam_1",
+            "subagentPath": "1",
+            "taskPath": "1",
+            "projectId": null,
+            "title": "Worker",
+            "status": "paused_future",
+            "archived": false,
+            "usage": { "llmCredits": 0, "imageCredits": 0, "vmCredits": 0, "totalCredits": 0 },
+            "createdAt": "2026-12-10T00:00:00Z",
+            "updatedAt": "2026-12-10T00:00:00Z",
+            "lastActivityAt": null
+        }"#,
+    )
+    .expect("subagent parse");
+    assert_eq!(
+        subagent.status,
+        SubagentStatus::Unknown("paused_future".to_owned())
+    );
+
+    let refusal: CrewRefusal = serde_json::from_str(r#""future_refusal""#).unwrap();
+    assert_eq!(refusal, CrewRefusal::Unknown("future_refusal".to_owned()));
+
+    let delivery: DeliveryMode = serde_json::from_str(r#""steer""#).unwrap();
+    assert_eq!(delivery, DeliveryMode::Steer);
+}
