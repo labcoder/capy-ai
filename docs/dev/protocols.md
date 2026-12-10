@@ -8,9 +8,11 @@ non-TTY mode.
 ## Capability Probing (`caps.rs`)
 
 `TerminalCaps::detect` inspects `std::io::stdout().is_terminal()` and environment
-variables (`NO_COLOR`, `CLICOLOR`, `COLORTERM`, `TERM`, `OSC7577_TOKEN`) without
-hardcoding `$TERM == "xterm-rex"`, entering raw mode, or writing terminal queries.
-When stdout is not a TTY, every capability resolves to disabled / `ColorSupport::None`.
+variables (`NO_COLOR`, `CLICOLOR`, `COLORTERM`, `TERM`, `WT_SESSION`, `ConEmuANSI`,
+`TERM_PROGRAM`, `WEZTERM_EXECUTABLE`, `GHOSTTY_RESOURCES_DIR`, `KITTY_WINDOW_ID`,
+`REX_SESSION`, `OSC7577_TOKEN`) without hardcoding `$TERM == "xterm-rex"`, entering
+raw mode, or writing terminal queries. When stdout is not a TTY, every capability
+resolves to disabled / `ColorSupport::None`.
 
 ## Untrusted Input Sanitization (`sanitize.rs`)
 
@@ -83,6 +85,11 @@ Emits `ESC ] 52 ; c ; <base64> ESC \` with a default 64 KiB raw payload cap
   composition and dead keys continue working normally.
 - **Focus-out reporting:** enables `CSI ?1004 h` (`EnableFocusChange`) so the TUI
   pauses animations and timers when unfocused, and restores `CSI ?1004 l` on exit.
+- **Legacy / non-Kitty console fallback:** `TerminalGuard::enter` treats
+  `Unsupported` or failed optional mode pushes (`PushKeyboardEnhancementFlags`,
+  `EnableFocusChange`, `EnableBracketedPaste`) as graceful no-ops and tracks
+  `keyboard_enhanced` (and each enabled flag) so teardown only emits matching
+  pop/disable sequences.
 - **Panic-safe teardown:** `TerminalGuard::enter` installs an idempotent,
   chain-preserving panic hook before enabling raw mode, alternate screen, SGR mouse,
   bracketed paste, focus-out, and Kitty keyboard modes. Both normal `Drop` and panics

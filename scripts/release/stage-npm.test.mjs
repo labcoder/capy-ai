@@ -124,20 +124,28 @@ test("stage-npm rejects versions that npm publish would not accept", () => {
   );
 });
 
-test("staged bin/capy.js forwards stdout and the exit code", () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "capy-run-"));
-  const launcher = fakeInstall(tmp, "#!/bin/sh\necho fake-capy-out; exit 7\n");
-  const run = spawnSync(process.execPath, [launcher, "--flag"], { encoding: "utf8" });
-  assert.equal(run.status, 7);
-  assert.match(run.stdout, /fake-capy-out/);
-});
+test(
+  "staged bin/capy.js forwards stdout and the exit code",
+  { skip: process.platform === "win32" },
+  () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "capy-run-"));
+    const launcher = fakeInstall(tmp, "#!/bin/sh\necho fake-capy-out; exit 7\n");
+    const run = spawnSync(process.execPath, [launcher, "--flag"], { encoding: "utf8" });
+    assert.equal(run.status, 7);
+    assert.match(run.stdout, /fake-capy-out/);
+  },
+);
 
-test("staged bin/capy.js propagates a nonzero exit code", () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "capy-exit-"));
-  const launcher = fakeInstall(tmp, "#!/bin/sh\nexit 7\n");
-  const run = spawnSync(process.execPath, [launcher], { encoding: "utf8" });
-  assert.equal(run.status, 7);
-});
+test(
+  "staged bin/capy.js propagates a nonzero exit code",
+  { skip: process.platform === "win32" },
+  () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "capy-exit-"));
+    const launcher = fakeInstall(tmp, "#!/bin/sh\nexit 7\n");
+    const run = spawnSync(process.execPath, [launcher], { encoding: "utf8" });
+    assert.equal(run.status, 7);
+  },
+);
 
 test("staged bin/capy.js prints an actionable error when the platform package is missing", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "capy-missing-"));
@@ -155,12 +163,15 @@ test("staged bin/capy.js prints an actionable error when the platform package is
 // The launcher resolves the platform package from its own module path, so the
 // tests copy it into a fake install tree (capy.js next to node_modules/).
 function fakeInstall(tmp, script, mode = 0o755) {
-  const nm = path.join(tmp, "node_modules", "@capy-ai", "linux-x64", "bin");
+  const key = platformKey(process.platform, process.arch);
+  assert.ok(key, `unsupported host test platform ${process.platform}-${process.arch}`);
+  const pkgDir = path.join(tmp, "node_modules", "@capy-ai", key);
+  const nm = path.join(pkgDir, "bin");
   fs.mkdirSync(nm, { recursive: true });
   fs.writeFileSync(path.join(nm, "capy"), script, { mode });
   fs.writeFileSync(
-    path.join(tmp, "node_modules", "@capy-ai", "linux-x64", "package.json"),
-    JSON.stringify({ name: "@capy-ai/linux-x64", version: "0.0.0" }),
+    path.join(pkgDir, "package.json"),
+    JSON.stringify({ name: `@capy-ai/${key}`, version: "0.0.0" }),
   );
   const launcher = path.join(tmp, "capy.js");
   fs.copyFileSync(path.join(repoRoot, "bin", "capy.js"), launcher);

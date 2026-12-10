@@ -122,12 +122,67 @@ impl Config {
             return Err(err);
         }
 
-        if let Err(err) = fs::rename(&tmp_path, path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(CliError::Io(err));
-        }
+        replace_file_atomically(&tmp_path, path).map_err(CliError::Io)?;
 
         Ok(())
+    }
+}
+
+/// Replaces `dst` with `tmp` atomically on Unix, and safely via backup-and-restore
+/// on Windows when `dst` already exists. Always removes `tmp` on failure.
+pub fn replace_file_atomically(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        if let Err(err) = fs::rename(tmp, dst) {
+            let _ = fs::remove_file(tmp);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    {
+        match fs::rename(tmp, dst) {
+            Ok(()) => Ok(()),
+            Err(_) if fs::symlink_metadata(dst).is_ok() => {
+                if let Err(err) = replace_via_backup(tmp, dst) {
+                    let _ = fs::remove_file(tmp);
+                    return Err(err);
+                }
+                Ok(())
+            }
+            Err(err) => {
+                let _ = fs::remove_file(tmp);
+                Err(err)
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn replace_via_backup(tmp: &Path, dst: &Path) -> std::io::Result<()> {
+    let parent = dst
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = dst.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let backup_path = parent.join(format!(
+        ".{file_name}.bak.{}.{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+
+    fs::rename(dst, &backup_path)?;
+    match fs::rename(tmp, dst) {
+        Ok(()) => {
+            let _ = fs::remove_file(&backup_path);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = fs::rename(&backup_path, dst);
+            let _ = fs::remove_file(tmp);
+            Err(err)
+        }
     }
 }
 
@@ -432,6 +487,46 @@ mod tests {
             let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+
+        // Overwriting an existing config must succeed across Unix and Windows.
+        let updated = Config {
+            api_key: Some("capy_secret_rotated".to_owned()),
+            default_project: Some("SBX".to_owned()),
+            base_url: Some("https://staging.capy.ai/api/v1".to_owned()),
+        };
+        updated.save_atomic(&path).expect("atomic overwrite");
+        let reloaded = Config::load(&path).expect("load overwritten");
+        assert_eq!(reloaded, updated);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_file_atomically_overwrites_and_restores_backup_on_failure() {
+        let dir = std::env::temp_dir().join(format!("capy-replace-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let dst = dir.join("target.toml");
+        fs::write(&dst, b"original-content").expect("write dst");
+
+        let tmp1 = dir.join(".target.toml.tmp.1");
+        fs::write(&tmp1, b"replaced-via-atomic").expect("write tmp1");
+        replace_file_atomically(&tmp1, &dst).expect("replace_file_atomically");
+        assert_eq!(fs::read(&dst).expect("read dst"), b"replaced-via-atomic");
+        assert!(!tmp1.exists());
+
+        let tmp2 = dir.join(".target.toml.tmp.2");
+        fs::write(&tmp2, b"replaced-via-backup").expect("write tmp2");
+        replace_via_backup(&tmp2, &dst).expect("replace_via_backup");
+        assert_eq!(fs::read(&dst).expect("read dst"), b"replaced-via-backup");
+        assert!(!tmp2.exists());
+
+        // Missing tmp must restore original dst from backup cleanly.
+        let missing_tmp = dir.join(".target.toml.tmp.missing");
+        assert!(replace_via_backup(&missing_tmp, &dst).is_err());
+        assert_eq!(
+            fs::read(&dst).expect("dst restored after failure"),
+            b"replaced-via-backup"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

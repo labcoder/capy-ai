@@ -28,7 +28,7 @@ function resolveBinary(platform, arch, resolve) {
   if (!key) return null;
   const binary = platform === "win32" ? "capy.exe" : "capy";
   try {
-    return resolve(path.join(PLATFORM_PACKAGES[key], "bin", binary));
+    return resolve(path.posix.join(PLATFORM_PACKAGES[key], "bin", binary));
   } catch {
     return null;
   }

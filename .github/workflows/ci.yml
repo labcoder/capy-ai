@@ -39,4 +39,33 @@ jobs:
           node-version: 24
 
       - name: Release script tests
-        run: node --test scripts/release/*.test.mjs
+        run: node --test "scripts/release/*.test.mjs"
+
+  cross-platform:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ runner.os }}
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Release script tests
+        run: node --test "scripts/release/*.test.mjs"

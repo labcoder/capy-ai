@@ -908,11 +908,13 @@ fn mission_osc7501_is_root_only_and_osc7577_resumes_and_clears() {
         argv,
         vec!["capy", "tui", "--project", "REXC", "--reduced-motion"]
     );
+    let sample_cwd = if cfg!(windows) { r"C:\tmp" } else { "/tmp" };
+
     let seq = encode_resume(
         4242,
         1_765_350_000,
         &resume,
-        Some("/tmp"),
+        Some(sample_cwd),
         "tok123",
         OscPolicy::enabled(),
     )
@@ -925,7 +927,7 @@ fn mission_osc7501_is_root_only_and_osc7577_resumes_and_clears() {
         4242,
         1_765_350_000,
         &resume,
-        Some("/tmp"),
+        Some(sample_cwd),
         "tok123",
         OscPolicy::disabled(),
     )

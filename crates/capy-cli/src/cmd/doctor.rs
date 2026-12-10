@@ -152,17 +152,63 @@ fn file_mode_octal(path: &Path) -> Option<String> {
 
 pub(crate) fn find_executable_in_path(name: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
+    #[cfg(windows)]
+    let pathext = std::env::var("PATHEXT").ok();
+
     for dir in std::env::split_paths(&path_var) {
         #[cfg(windows)]
-        let candidate = dir.join(format!("{name}.exe"));
+        {
+            for candidate_name in windows_candidate_names(name, pathext.as_deref()) {
+                let candidate = dir.join(candidate_name);
+                if is_executable_file(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
         #[cfg(not(windows))]
-        let candidate = dir.join(name);
-
-        if is_executable_file(&candidate) {
-            return Some(candidate);
+        {
+            let candidate = dir.join(name);
+            if is_executable_file(&candidate) {
+                return Some(candidate);
+            }
         }
     }
     None
+}
+
+#[cfg(any(windows, test))]
+fn windows_candidate_names(name: &str, pathext: Option<&str>) -> Vec<String> {
+    if Path::new(name).extension().is_some() {
+        return vec![name.to_owned()];
+    }
+
+    let raw_exts: Vec<&str> = pathext
+        .map(|s| {
+            s.split(';')
+                .map(str::trim)
+                .filter(|ext| !ext.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| vec![".exe", ".cmd", ".bat", ".com"]);
+
+    let mut out = Vec::new();
+    for raw in raw_exts {
+        let lower = raw.to_ascii_lowercase();
+        let with_dot = if lower.starts_with('.') {
+            lower
+        } else {
+            format!(".{lower}")
+        };
+        let candidate = format!("{name}{with_dot}");
+        if !out
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&candidate))
+        {
+            out.push(candidate);
+        }
+    }
+    out
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -180,5 +226,26 @@ fn is_executable_file(path: &Path) -> bool {
     #[cfg(not(unix))]
     {
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_pathext_candidates_handle_default_custom_and_explicit_extension() {
+        assert_eq!(
+            windows_candidate_names("rex", None),
+            vec!["rex.exe", "rex.cmd", "rex.bat", "rex.com"]
+        );
+        assert_eq!(
+            windows_candidate_names("capy", Some(".COM;.EXE;.BAT;.CMD")),
+            vec!["capy.com", "capy.exe", "capy.bat", "capy.cmd"]
+        );
+        assert_eq!(
+            windows_candidate_names("rundll32.exe", Some(".EXE;.CMD")),
+            vec!["rundll32.exe"]
+        );
     }
 }

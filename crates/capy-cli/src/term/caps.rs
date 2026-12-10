@@ -119,6 +119,22 @@ where
         return ColorSupport::TrueColor;
     }
 
+    if env_lookup("WT_SESSION").is_some_and(|v| !v.trim().is_empty())
+        || env_lookup("ConEmuANSI").is_some_and(|v| v.trim().eq_ignore_ascii_case("on"))
+        || env_lookup("WEZTERM_EXECUTABLE").is_some_and(|v| !v.trim().is_empty())
+        || env_lookup("GHOSTTY_RESOURCES_DIR").is_some_and(|v| !v.trim().is_empty())
+        || env_lookup("KITTY_WINDOW_ID").is_some_and(|v| !v.trim().is_empty())
+        || env_lookup("REX_SESSION").is_some_and(|v| !v.trim().is_empty())
+        || env_lookup("TERM_PROGRAM").as_deref().is_some_and(|tp| {
+            matches!(
+                tp.trim().to_ascii_lowercase().as_str(),
+                "vscode" | "wezterm" | "ghostty" | "kitty" | "rex"
+            )
+        })
+    {
+        return ColorSupport::TrueColor;
+    }
+
     if term.as_deref().is_some_and(|t| t.contains("256color")) {
         return ColorSupport::Ansi256;
     }
