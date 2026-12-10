@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use capy_api::models::{
     Captain, CaptainDigest, DeliveryMode, Message, MessageFile, Subagent, Thread, ThreadAskKind,
@@ -9,10 +10,12 @@ use capy_api::models::{
 };
 use capy_api::stream::StreamFrame;
 use crossterm::event::KeyEvent;
+use image::DynamicImage;
 use ratatui::style::Style;
 use ratatui_textarea::TextArea;
 
 use crate::term::osc7501::{BlockedKind, StatusRecord};
+use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
 use crate::tui::keymap::Focus;
 use crate::tui::mission::MissionView;
 use crate::tui::mission::actions::{apply_key_action, apply_mouse_scroll, apply_paste};
@@ -155,6 +158,20 @@ pub enum MissionAction {
     },
     InterruptSent(String),
     InterruptFailed(String),
+    ImageLoaded {
+        thread_id: String,
+        file_id: String,
+        image: Arc<DynamicImage>,
+    },
+    ImageFailed {
+        thread_id: String,
+        file_id: String,
+        error: String,
+    },
+    ImageTooLarge {
+        thread_id: String,
+        file_id: String,
+    },
     Tick,
     FreshnessUpdated(u64),
 }
@@ -227,6 +244,8 @@ pub struct MissionState {
     pub status_toast: Option<String>,
     pub should_quit: bool,
     pub dirty: bool,
+    pub image_mode: ImageMode,
+    pub image_config: ImageConfig,
 }
 
 impl MissionState {
@@ -258,7 +277,31 @@ impl MissionState {
             status_toast: None,
             should_quit: false,
             dirty: true,
+            image_mode: ImageMode::Auto,
+            image_config: ImageConfig::for_tests(),
         }
+    }
+
+    /// Configures inline image preview mode and terminal image capabilities.
+    #[must_use]
+    pub fn with_image_settings(mut self, mode: ImageMode, config: ImageConfig) -> Self {
+        self.image_mode = mode;
+        self.image_config = config;
+        if let Some(chat) = &mut self.chat {
+            chat.image_mode = mode;
+            chat.image_config = config;
+        }
+        self
+    }
+
+    /// Cycles runtime inline image preview mode (`auto` -> `halfblocks` -> `off` -> `auto`).
+    pub fn cycle_image_mode(&mut self) {
+        self.image_mode = self.image_mode.cycle();
+        if let Some(chat) = &mut self.chat {
+            chat.image_mode = self.image_mode;
+        }
+        self.status_toast = Some(format!("Images: {}", self.image_mode.label()));
+        self.dirty = true;
     }
 
     /// Returns `true` when rendering in single-column narrow mode (`< 80` cols).
@@ -332,6 +375,10 @@ impl MissionState {
             .as_ref()
             .map(|c| c.known_models.clone())
             .unwrap_or_default();
+        let prev_image_cache = self.chat.take().map_or_else(ImageCache::new, |mut c| {
+            c.image_cache.reset_loading();
+            c.image_cache
+        });
 
         let mut next_chat = match self.tree.find_thread(thread_id) {
             Some(preview) => AttachState::from_thread_preview(preview, self.mouse_captured),
@@ -339,6 +386,9 @@ impl MissionState {
         };
         next_chat.delivery = prev_delivery;
         next_chat.expand_tools = prev_expand_tools;
+        next_chat.image_mode = self.image_mode;
+        next_chat.image_config = self.image_config;
+        next_chat.image_cache = prev_image_cache;
         for m in prev_models {
             next_chat.record_known_model(Some(&m));
         }
@@ -699,6 +749,38 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
         MissionAction::InterruptFailed(err) => {
             state.status_toast = Some(format!("Interrupt failed: {err}"));
             state.dirty = true;
+        }
+        MissionAction::ImageLoaded {
+            thread_id,
+            file_id,
+            image,
+        } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::ImageLoaded { file_id, image },
+                &mut effects,
+            );
+        }
+        MissionAction::ImageFailed {
+            thread_id,
+            file_id,
+            error,
+        } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::ImageFailed { file_id, error },
+                &mut effects,
+            );
+        }
+        MissionAction::ImageTooLarge { thread_id, file_id } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::ImageTooLarge { file_id },
+                &mut effects,
+            );
         }
         MissionAction::Tick => {
             if let Some(chat) = &mut state.chat

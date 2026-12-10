@@ -1,8 +1,9 @@
 //! CLI entrypoint for `capy tui` Mission Control.
 
-use crate::cli::TuiViewArg;
+use crate::cli::{ImageModeArg, TuiViewArg};
 use crate::exit::{CliError, ExitCode};
 use crate::output::OutputConfig;
+use crate::tui::images::ImageMode;
 use crate::tui::{MissionParams, MissionView, run_mission};
 
 /// Parsed arguments for `capy tui`.
@@ -14,6 +15,7 @@ pub struct TuiCmdParams {
     pub view: TuiViewArg,
     pub reduced_motion: bool,
     pub no_mouse: bool,
+    pub images: Option<ImageModeArg>,
 }
 
 /// Runs `capy tui` Mission Control.
@@ -30,6 +32,7 @@ pub async fn run(params: TuiCmdParams, out: OutputConfig) -> Result<ExitCode, Cl
             view,
             reduced_motion: params.reduced_motion,
             no_mouse: params.no_mouse,
+            images: ImageMode::resolve(params.images.map(ImageModeArg::to_tui)),
         },
         out,
     )

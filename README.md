@@ -7,15 +7,15 @@ and crews, read and send thread messages, stream live agent output, run full-scr
 Mission Control with `capy tui`, or sit in a single thread with `capy attach`
 as a live pane next to your editor.
 
-> **Status: v1 CLI, `capy attach`, `capy tui` Mission Control, and `capy rex` implemented.**
+> **Status: v1 CLI, `capy attach`, `capy tui` Mission Control, inline Kitty Graphics previews, and `capy rex` implemented.**
 > The `capy-api` HTTP/SSE client, terminal protocol layer, core CLI commands
 > (`auth`, `config`, `doctor`, `projects`, `captains`, `threads`,
 > `send`, `messages`, `tail`, `subagents`, `attachments`), the
 > `capy attach` single-thread TUI, `capy tui` Mission Control (Captains &
 > indented crew tree, live chat, digest inspector, Needs-You inbox, `<80 col`
-> Rex iOS mode), and `capy rex install|uninstall|status` are implemented.
-> Inline Kitty Graphics previews and `issues` / `reviews` / `usage` subcommands
-> are next.
+> Rex iOS mode), inline Kitty Graphics / half-block attachment previews
+> (`--images`, `g` toggle), and `capy rex install|uninstall|status` are
+> implemented. `issues` / `reviews` / `usage` subcommands are next.
 
 Not affiliated with Capy. Built because a terminal is a good place to work.
 

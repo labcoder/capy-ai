@@ -8,6 +8,7 @@ use base64::engine::general_purpose::STANDARD;
 use capy_ai::term::osc7501::{OwnershipMode, StatusId, StatusRecord, StatusState, StatusTracker};
 use capy_ai::term::osc7577::{encode_clear, encode_resume};
 use capy_ai::term::{ColorSupport, OscPolicy};
+use capy_ai::tui::images::{ImageConfig, ImageMode};
 use capy_ai::tui::mission::keymap::{MissionFocus, MissionKeyAction, map_mission_key};
 use capy_ai::tui::mission::state::{
     MissionAction, MissionEffect, MissionState, NarrowPane, reduce,
@@ -1015,4 +1016,154 @@ fn cli_tui_guardrails_reject_non_tty_json_and_zero_timeout() {
         .output()
         .expect("spawn capy --timeout 0 tui");
     assert_eq!(bad_timeout.status.code(), Some(2));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mission_control_renders_inline_png_protects_excluded_rects_and_cycles_g_in_nav_only() {
+    use capy_ai::tui::motion::MotionRegions;
+    use capy_api::models::{MessageAttachment, MessageAttachmentFile};
+
+    let mut img = image::RgbaImage::new(40, 20);
+    for y in 0..20 {
+        for x in 0..40 {
+            let px = if y < 10 {
+                image::Rgba([250, 240, 240, 255])
+            } else {
+                image::Rgba([20, 40, 140, 255])
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+    let mut png_buf = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut png_buf, image::ImageFormat::Png)
+        .expect("encode png");
+    let png = png_buf.into_inner();
+
+    let t1 = sample_thread("jam_img_t1", "Image Thread", ThreadStatus::Idle, None, None);
+    let mut state = MissionState::new(MissionView::Captains, None, true)
+        .with_image_settings(ImageMode::Halfblocks, ImageConfig::for_tests());
+
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![],
+            threads: vec![t1],
+        },
+    );
+    let mut fx = Vec::new();
+    state.activate_thread("jam_img_t1", &mut fx);
+
+    let mut msg = sample_message(
+        "01JIMG0001",
+        MessageSource::Assistant,
+        "Screenshot attached:",
+    );
+    msg.attachments.push(MessageAttachment {
+        file: MessageAttachmentFile {
+            file_id: "file_mission_png".to_owned(),
+            name: "mission.png".to_owned(),
+            media_type: "image/png".to_owned(),
+            size_bytes: 512.0,
+            preview: None,
+            preview_bytes: None,
+            width: None,
+            height: None,
+            page_count: None,
+            source_path: None,
+            content_sha: None,
+            transcript: None,
+        },
+        title: None,
+    });
+
+    let _ = reduce(
+        &mut state,
+        MissionAction::ThreadLoaded {
+            thread_id: "jam_img_t1".to_owned(),
+            thread: Box::new(sample_thread(
+                "jam_img_t1",
+                "Image Thread",
+                ThreadStatus::Idle,
+                None,
+                None,
+            )),
+            messages: vec![msg],
+            subagents: Vec::new(),
+        },
+    );
+
+    state
+        .chat
+        .as_mut()
+        .unwrap()
+        .image_cache
+        .insert_bytes("file_mission_png", &png);
+
+    let mut term = Terminal::new(TestBackend::new(120, 36)).expect("term");
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let mut motion = MotionController::new(false);
+    motion.set_streaming(true);
+    motion.trigger_drawer_open();
+
+    let mut regions = view::MissionFrameRegions::default();
+    term.draw(|frame| {
+        regions = view::render(frame, &mut state, theme, &motion);
+        assert!(
+            !regions.excluded_rects.is_empty(),
+            "capy tui chat must report rendered image Rects into excluded_rects"
+        );
+        let img_rect = regions.excluded_rects[0];
+        let full_area = frame.area();
+        let buf = frame.buffer_mut();
+        let before: Vec<_> = (img_rect.y..img_rect.bottom())
+            .flat_map(|y| (img_rect.x..img_rect.right()).map(move |x| (x, y)))
+            .map(|(x, y)| buf.cell((x, y)).unwrap().clone())
+            .collect();
+
+        motion.apply(
+            Duration::from_millis(80),
+            buf,
+            &MotionRegions {
+                backdrop: Some(full_area),
+                modal: None,
+                drawer: Some(full_area),
+                streaming_rail: Some(full_area),
+            },
+            &regions.excluded_rects,
+        );
+
+        let after: Vec<_> = (img_rect.y..img_rect.bottom())
+            .flat_map(|y| (img_rect.x..img_rect.right()).map(move |x| (x, y)))
+            .map(|(x, y)| buf.cell((x, y)).unwrap().clone())
+            .collect();
+        assert_eq!(before, after);
+    })
+    .expect("draw mission");
+
+    let rendered = buffer_to_string(term.backend().buffer());
+    assert!(rendered.contains('▀'));
+
+    // Runtime 'g' cycles in Navigation focus and propagates to chat, while inert in Composer.
+    assert_eq!(state.image_mode, ImageMode::Halfblocks);
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('g'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.image_mode, ImageMode::Off);
+    assert_eq!(state.chat.as_ref().unwrap().image_mode, ImageMode::Off);
+
+    // Focus Composer and press 'g': must type literal 'g'.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.focus, MissionFocus::Composer);
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('g'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.image_mode, ImageMode::Off);
+    assert_eq!(state.chat.as_ref().unwrap().composer.lines(), &["g"]);
 }

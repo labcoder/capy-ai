@@ -19,6 +19,9 @@ use crate::exit::{CliError, ExitCode};
 use crate::output::OutputConfig;
 use crate::term::guard::{TerminalGuard, TerminalGuardOptions};
 use crate::term::osc7501::{OwnershipMode, StatusTracker};
+use crate::tui::images::{
+    ImageConfig, ImageLoadRequest, ImageStatus, MAX_IMAGE_BYTES, decode_image_bytes,
+};
 use crate::tui::mission::loader::{
     SNAPSHOT_REFRESH_INTERVAL, fetch_snapshot, spawn_crew_loader, spawn_digest_loader,
     spawn_focused_thread_worker, spawn_inbox_reply, spawn_interrupt, spawn_refresh_thread,
@@ -118,7 +121,9 @@ pub async fn run_mission(params: MissionParams, out: OutputConfig) -> Result<Exi
     let theme = Theme::new(out.color, out.caps.color);
     let mut motion = MotionController::new(reduced_motion);
     let mut status_tracker = StatusTracker::new(OwnershipMode::Dashboard, osc_policy);
-    let mut state = MissionState::new(params.view, project_label, !params.no_mouse);
+    let image_config = ImageConfig::from_caps(out.caps, osc_policy);
+    let mut state = MissionState::new(params.view, project_label, !params.no_mouse)
+        .with_image_settings(params.images, image_config);
     if let Ok(size) = terminal.size() {
         state.viewport_width = size.width;
     }
@@ -284,7 +289,7 @@ async fn run_event_loop(
     term_rx: &mut mpsc::UnboundedReceiver<Event>,
     last_frame_at: &mut Instant,
 ) -> Result<(), CliError> {
-    draw_frame(terminal, state, theme, rt.motion, last_frame_at)?;
+    draw_frame(terminal, state, theme, rt, last_frame_at)?;
 
     while !state.should_quit {
         let motion_tick = rt.motion.next_tick();
@@ -349,7 +354,7 @@ async fn run_event_loop(
             break;
         }
         if state.dirty || motion_ticked {
-            draw_frame(terminal, state, theme, rt.motion, last_frame_at)?;
+            draw_frame(terminal, state, theme, rt, last_frame_at)?;
         }
     }
 
@@ -394,7 +399,7 @@ fn draw_frame(
     terminal: &mut Terminal<Osc8Backend<CrosstermBackend<io::Stdout>>>,
     state: &mut MissionState,
     theme: Theme,
-    motion: &mut MotionController,
+    rt: &mut MissionRuntime<'_>,
     last_frame_at: &mut Instant,
 ) -> Result<(), CliError> {
     sync_chat_focus(state);
@@ -407,8 +412,13 @@ fn draw_frame(
     let mut frame_regions = view::MissionFrameRegions::default();
     terminal
         .draw(|frame| {
-            let regions = view::render(frame, state, theme, motion);
-            motion.apply(elapsed, frame.buffer_mut(), &regions.motion, &[]);
+            let regions = view::render(frame, state, theme, rt.motion);
+            rt.motion.apply(
+                elapsed,
+                frame.buffer_mut(),
+                &regions.motion,
+                &regions.excluded_rects,
+            );
             frame_regions = regions;
         })
         .map_err(CliError::Io)?;
@@ -437,7 +447,88 @@ fn draw_frame(
     state.digest.last_max_scroll = frame_regions.digest_max_scroll;
     state.digest.scroll = state.digest.scroll.min(state.digest.last_max_scroll);
     state.dirty = false;
+    spawn_chat_image_downloads(
+        rt.client,
+        state,
+        &frame_regions.image_requests,
+        rt.action_tx,
+    );
     Ok(())
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn spawn_chat_image_downloads(
+    client: &CapyClient,
+    state: &mut MissionState,
+    requests: &[ImageLoadRequest],
+    tx: &mpsc::UnboundedSender<MissionAction>,
+) {
+    let Some(chat) = &mut state.chat else {
+        return;
+    };
+    let thread_id = chat.thread_id.clone();
+
+    for req in requests {
+        if !matches!(chat.image_cache.status(&req.file_id), ImageStatus::Idle) {
+            continue;
+        }
+        if req.size_bytes.is_finite() && req.size_bytes > MAX_IMAGE_BYTES as f64 {
+            chat.image_cache.mark_too_large(req.file_id.clone());
+            state.dirty = true;
+            continue;
+        }
+        chat.image_cache.mark_loading(req.file_id.clone());
+        state.dirty = true;
+
+        let client = client.clone();
+        let thread_id = thread_id.clone();
+        let file_id = req.file_id.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            match client
+                .download_file(&thread_id, &file_id, MAX_IMAGE_BYTES)
+                .await
+            {
+                Ok(bytes) => {
+                    let decoded =
+                        tokio::task::spawn_blocking(move || decode_image_bytes(&bytes)).await;
+                    match decoded {
+                        Ok(Ok(img)) => {
+                            let _ = tx.send(MissionAction::ImageLoaded {
+                                thread_id,
+                                file_id,
+                                image: Arc::new(img),
+                            });
+                        }
+                        Ok(Err(error)) => {
+                            let _ = tx.send(MissionAction::ImageFailed {
+                                thread_id,
+                                file_id,
+                                error,
+                            });
+                        }
+                        Err(join_err) => {
+                            let _ = tx.send(MissionAction::ImageFailed {
+                                thread_id,
+                                file_id,
+                                error: format!("decode task failed: {join_err}"),
+                            });
+                        }
+                    }
+                }
+                Err(capy_api::ApiError::FileTooLarge { .. }) => {
+                    let _ = tx.send(MissionAction::ImageTooLarge { thread_id, file_id });
+                }
+                Err(err) => {
+                    let _ = tx.send(MissionAction::ImageFailed {
+                        thread_id,
+                        file_id,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
 }
 
 #[allow(clippy::too_many_lines)]

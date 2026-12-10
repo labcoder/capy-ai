@@ -5,6 +5,7 @@
 //! the async runner to execute.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use capy_api::models::{
     DeliveryMode, Message, MessageFile, Subagent, SubagentStatus, Thread, ThreadAskKind,
@@ -12,10 +13,12 @@ use capy_api::models::{
 };
 use capy_api::stream::{RunPhase, StreamEvent, StreamFrame, TranscriptReducer, TurnPhase};
 use crossterm::event::KeyEvent;
+use image::DynamicImage;
 use ratatui::style::Style;
 use ratatui_textarea::TextArea;
 
 use crate::term::sanitize::validate_http_url;
+use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
 use crate::tui::keymap::{Focus, KeyAction, map_key};
 use crate::tui::modal::{
     confirm_modal, filtered_models, filtered_palette_commands, handle_modal_input,
@@ -95,6 +98,17 @@ pub enum AttachAction {
     MessageSendFailed(String),
     InterruptSent,
     InterruptFailed(String),
+    ImageLoaded {
+        file_id: String,
+        image: Arc<DynamicImage>,
+    },
+    ImageFailed {
+        file_id: String,
+        error: String,
+    },
+    ImageTooLarge {
+        file_id: String,
+    },
     Tick,
 }
 
@@ -158,6 +172,9 @@ pub struct AttachState {
     pub last_viewport_height: u16,
     pub last_max_scroll: u16,
     pub spinner_tick: usize,
+    pub image_mode: ImageMode,
+    pub image_config: ImageConfig,
+    pub image_cache: ImageCache,
 }
 
 impl AttachState {
@@ -202,7 +219,24 @@ impl AttachState {
             last_viewport_height: 20,
             last_max_scroll: 0,
             spinner_tick: 0,
+            image_mode: ImageMode::Auto,
+            image_config: ImageConfig::for_tests(),
+            image_cache: ImageCache::new(),
         }
+    }
+
+    /// Configures inline image preview mode and terminal image capabilities.
+    #[must_use]
+    pub fn with_image_settings(mut self, mode: ImageMode, config: ImageConfig) -> Self {
+        self.image_mode = mode;
+        self.image_config = config;
+        self
+    }
+
+    /// Cycles runtime inline image mode (`auto` -> `halfblocks` -> `off` -> `auto`).
+    pub fn cycle_image_mode(&mut self) {
+        self.image_mode = self.image_mode.cycle();
+        self.status_toast = Some(format!("Images: {}", self.image_mode.label()));
     }
 
     /// Creates initial state pre-seeded with cached thread metadata for 0ms switches.
@@ -478,6 +512,18 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
             state.status_toast = Some(format!("Interrupt failed: {err}"));
             state.dirty = true;
         }
+        AttachAction::ImageLoaded { file_id, image } => {
+            state.image_cache.insert_decoded(file_id, image);
+            state.dirty = true;
+        }
+        AttachAction::ImageFailed { file_id, error } => {
+            state.image_cache.mark_failed(file_id, error);
+            state.dirty = true;
+        }
+        AttachAction::ImageTooLarge { file_id } => {
+            state.image_cache.mark_too_large(file_id);
+            state.dirty = true;
+        }
         AttachAction::Tick => {
             if state.is_streaming() {
                 state.spinner_tick = state.spinner_tick.wrapping_add(1);
@@ -534,6 +580,7 @@ fn apply_key_action(state: &mut AttachState, action: KeyAction, effects: &mut Ve
                 "Tool calls collapsed".to_owned()
             });
         }
+        KeyAction::CycleImageMode => state.cycle_image_mode(),
         KeyAction::OpenExternalUrl => {
             let url = state.thread_web_url();
             if let Ok(valid) = validate_http_url(&url) {

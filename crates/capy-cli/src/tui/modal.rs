@@ -21,6 +21,7 @@ pub enum PaletteCommand {
     CycleDelivery,
     OpenModelPicker,
     ToggleToolCalls,
+    CycleImageMode,
     ToggleMouseCapture,
     OpenExternalUrl,
     RefreshAll,
@@ -37,6 +38,7 @@ impl PaletteCommand {
         Self::CycleDelivery,
         Self::OpenModelPicker,
         Self::ToggleToolCalls,
+        Self::CycleImageMode,
         Self::ToggleMouseCapture,
         Self::OpenExternalUrl,
         Self::RefreshAll,
@@ -53,6 +55,7 @@ impl PaletteCommand {
             Self::CycleDelivery => "Cycle delivery mode (steer / interrupt / queue)",
             Self::OpenModelPicker => "Switch model",
             Self::ToggleToolCalls => "Toggle expanded tool-call details",
+            Self::CycleImageMode => "Cycle inline image mode (auto / halfblocks / off)",
             Self::ToggleMouseCapture => "Toggle mouse capture (native copy)",
             Self::OpenExternalUrl => "Open thread in capy.ai",
             Self::RefreshAll => "Refresh thread & subagents",
@@ -70,6 +73,7 @@ impl PaletteCommand {
             Self::CycleDelivery => "Alt+D / F2",
             Self::OpenModelPicker => "Alt+M / F3",
             Self::ToggleToolCalls => "t",
+            Self::CycleImageMode => "g",
             Self::ToggleMouseCapture => "Alt+X",
             Self::OpenExternalUrl => "o",
             Self::RefreshAll => "r",
@@ -203,6 +207,9 @@ fn execute_palette_command(
         }
         PaletteCommand::ToggleToolCalls => {
             state.apply_key_action(KeyAction::ToggleToolCalls, effects);
+        }
+        PaletteCommand::CycleImageMode => {
+            state.apply_key_action(KeyAction::CycleImageMode, effects);
         }
         PaletteCommand::ToggleMouseCapture => {
             state.apply_key_action(KeyAction::ToggleMouseCapture, effects);

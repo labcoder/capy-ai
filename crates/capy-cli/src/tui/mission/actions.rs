@@ -166,6 +166,7 @@ pub(crate) fn apply_key_action(
         MissionKeyAction::ToggleToolCalls => {
             dispatch_chat_key(state, KeyAction::ToggleToolCalls, effects);
         }
+        MissionKeyAction::CycleImageMode => state.cycle_image_mode(),
         MissionKeyAction::OpenExternalUrl => open_selected_url(state, effects),
         MissionKeyAction::FocusComposer => focus_composer(state),
         MissionKeyAction::FocusSidebar => {

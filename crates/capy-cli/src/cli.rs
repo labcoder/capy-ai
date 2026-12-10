@@ -60,6 +60,9 @@ pub enum Command {
         /// Start with SGR mouse capture released for native text selection.
         #[arg(long)]
         no_mouse: bool,
+        /// Inline image preview protocol (auto, kitty, halfblocks, or off; also honors `CAPY_IMAGES`).
+        #[arg(long, value_enum)]
+        images: Option<ImageModeArg>,
     },
 
     /// Open an interactive live TUI pane for a single thread.
@@ -75,6 +78,9 @@ pub enum Command {
         /// Start with SGR mouse capture released for native text selection.
         #[arg(long)]
         no_mouse: bool,
+        /// Inline image preview protocol (auto, kitty, halfblocks, or off; also honors `CAPY_IMAGES`).
+        #[arg(long, value_enum)]
+        images: Option<ImageModeArg>,
     },
 
     /// Authenticate and manage stored API credentials.
@@ -513,6 +519,25 @@ pub enum AttachmentsCommand {
 pub enum TuiViewArg {
     Captains,
     Inbox,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ImageModeArg {
+    Auto,
+    Kitty,
+    Halfblocks,
+    Off,
+}
+
+impl ImageModeArg {
+    pub const fn to_tui(self) -> crate::tui::images::ImageMode {
+        match self {
+            Self::Auto => crate::tui::images::ImageMode::Auto,
+            Self::Kitty => crate::tui::images::ImageMode::Kitty,
+            Self::Halfblocks => crate::tui::images::ImageMode::Halfblocks,
+            Self::Off => crate::tui::images::ImageMode::Off,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

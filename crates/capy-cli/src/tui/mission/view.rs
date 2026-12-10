@@ -8,6 +8,7 @@ use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
 
 use crate::term::osc8::LinkSpan;
 use crate::term::sanitize::sanitize_single_line;
+use crate::tui::images::ImageLoadRequest;
 use crate::tui::mission::MissionView;
 use crate::tui::mission::digest::render_digest;
 use crate::tui::mission::inbox::{InboxRenderCtx, render_inbox};
@@ -26,6 +27,8 @@ use crate::tui::widgets::{NARROW_BREAKPOINT, composer, header, subagents, transc
 pub struct MissionFrameRegions {
     pub motion: MotionRegions,
     pub links: Vec<LinkSpan>,
+    pub excluded_rects: Vec<Rect>,
+    pub image_requests: Vec<ImageLoadRequest>,
     pub chat_viewport_height: u16,
     pub chat_max_scroll: u16,
     pub digest_viewport_height: u16,
@@ -35,7 +38,7 @@ pub struct MissionFrameRegions {
 /// Renders the complete `capy tui` Mission Control frame.
 pub fn render(
     frame: &mut Frame<'_>,
-    state: &MissionState,
+    state: &mut MissionState,
     theme: Theme,
     motion: &MotionController,
 ) -> MissionFrameRegions {
@@ -54,12 +57,22 @@ pub fn render(
         ])
         .split(area);
 
+    let occluding_modal = state.modal.as_ref().map(|m| modal_rect(area, m));
     let inbox_items = state.inbox_items();
     render_top_bar(frame, root[0], state, inbox_items.len(), theme);
 
     match state.view {
         MissionView::Captains => {
-            render_captains_view(frame, root[1], state, theme, motion, &mut regions);
+            render_captains_view(
+                frame,
+                root[1],
+                state,
+                theme,
+                motion,
+                area.width,
+                occluding_modal,
+                &mut regions,
+            );
         }
         MissionView::Inbox => {
             let ctx = InboxRenderCtx {
@@ -149,12 +162,15 @@ fn render_top_bar(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn render_captains_view(
     frame: &mut Frame<'_>,
     area: Rect,
-    state: &MissionState,
+    state: &mut MissionState,
     theme: Theme,
     motion: &MotionController,
+    viewport_cols: u16,
+    occluding_modal: Option<Rect>,
     regions: &mut MissionFrameRegions,
 ) {
     let narrow = area.width < NARROW_BREAKPOINT;
@@ -188,7 +204,16 @@ fn render_captains_view(
                 );
             }
             NarrowPane::Chat => {
-                render_chat_pane(frame, area, state, theme, motion, regions);
+                render_chat_pane(
+                    frame,
+                    area,
+                    state,
+                    theme,
+                    motion,
+                    viewport_cols,
+                    occluding_modal,
+                    regions,
+                );
             }
         }
         return;
@@ -239,21 +264,43 @@ fn render_captains_view(
         regions.links.extend(out.links);
         regions.digest_max_scroll = out.max_scroll;
         regions.digest_viewport_height = out.viewport_height;
-        render_chat_pane(frame, chat_area, state, theme, motion, regions);
+        render_chat_pane(
+            frame,
+            chat_area,
+            state,
+            theme,
+            motion,
+            viewport_cols,
+            occluding_modal,
+            regions,
+        );
     } else {
-        render_chat_pane(frame, cols[1], state, theme, motion, regions);
+        render_chat_pane(
+            frame,
+            cols[1],
+            state,
+            theme,
+            motion,
+            viewport_cols,
+            occluding_modal,
+            regions,
+        );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_chat_pane(
     frame: &mut Frame<'_>,
     area: Rect,
-    state: &MissionState,
+    state: &mut MissionState,
     theme: Theme,
     motion: &MotionController,
+    viewport_cols: u16,
+    occluding_modal: Option<Rect>,
     regions: &mut MissionFrameRegions,
 ) {
-    let Some(chat) = state.chat.as_ref() else {
+    let focus = state.focus;
+    let Some(chat) = state.chat.as_mut() else {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
@@ -300,13 +347,7 @@ fn render_chat_pane(
 
     let (tx_area, sa_area) = split_subagents_area(rows[1], chat);
     if let Some(drawer) = sa_area {
-        subagents::render_with_focus(
-            frame,
-            drawer,
-            chat,
-            theme,
-            state.focus == MissionFocus::Subagents,
-        );
+        subagents::render_with_focus(frame, drawer, chat, theme, focus == MissionFocus::Subagents);
         regions.motion.drawer = Some(drawer);
     }
 
@@ -316,10 +357,14 @@ fn render_chat_pane(
         chat,
         theme,
         motion.is_reduced_motion(),
-        state.focus == MissionFocus::Transcript,
+        focus == MissionFocus::Transcript,
+        viewport_cols,
+        occluding_modal,
     );
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
+    regions.excluded_rects = tx_out.excluded_rects;
+    regions.image_requests = tx_out.image_requests;
     regions.chat_viewport_height = tx_out.viewport_height;
     regions.chat_max_scroll = tx_out.max_scroll;
 
@@ -329,7 +374,7 @@ fn render_chat_pane(
         chat,
         theme,
         motion.is_reduced_motion(),
-        state.focus == MissionFocus::Composer,
+        focus == MissionFocus::Composer,
     );
 }
 
@@ -407,15 +452,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &MissionState, theme:
     );
 }
 
-fn render_modal(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    state: &MissionState,
-    modal: &MissionModal,
-    theme: Theme,
-) -> Rect {
+fn modal_rect(area: Rect, modal: &MissionModal) -> Rect {
     let (target_w, target_h) = match modal {
-        MissionModal::CommandPalette { .. } => (64, 17),
+        MissionModal::CommandPalette { .. } => (64, 18),
         MissionModal::ModelPicker { .. } => (56, 13),
         MissionModal::Help => (66, 20),
     };
@@ -429,7 +468,17 @@ fn render_modal(
         .min(area.height);
     let x = area.x + area.width.saturating_sub(width) / 2;
     let y = area.y + area.height.saturating_sub(height) / 2;
-    let rect = Rect::new(x, y, width, height);
+    Rect::new(x, y, width, height)
+}
+
+fn render_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &MissionState,
+    modal: &MissionModal,
+    theme: Theme,
+) -> Rect {
+    let rect = modal_rect(area, modal);
 
     frame.render_widget(Clear, rect);
 
@@ -581,6 +630,7 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
         ("  Enter", "Open selected thread in live Chat"),
         ("  b / Esc", "Return to tree / list (or close drawer/modal)"),
         ("  d / s / t", "Digest inspector / Subagents / Tool details"),
+        ("  g", "Cycle inline images (auto/halfblocks/off)"),
         ("  o / r", "Open in capy.ai / Refresh snapshot now"),
         ("  Ctrl+P / :", "Command palette"),
         ("  q / Ctrl+C", "Exit cleanly (clears OSC 7501 & 7577)"),

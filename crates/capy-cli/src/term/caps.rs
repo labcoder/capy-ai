@@ -33,6 +33,8 @@ pub struct TerminalCaps {
     pub osc52: bool,
     pub focus_events: bool,
     pub bracketed_paste: bool,
+    pub kitty_graphics: bool,
+    pub is_tmux: bool,
 }
 
 impl TerminalCaps {
@@ -47,6 +49,8 @@ impl TerminalCaps {
             osc52: false,
             focus_events: false,
             bracketed_paste: false,
+            kitty_graphics: false,
+            is_tmux: false,
         }
     }
 
@@ -71,6 +75,9 @@ impl TerminalCaps {
         let color = detect_color(&mut env_lookup);
         let osc_on = policy.is_enabled();
         let has_7577_token = env_lookup(TOKEN_ENV_VAR).is_some_and(|v| !v.is_empty());
+        let is_tmux = detect_tmux(&mut env_lookup);
+        let kitty_graphics =
+            detect_kitty_graphics(osc_on, is_tmux, has_7577_token, &mut env_lookup);
 
         Self {
             is_tty: true,
@@ -81,6 +88,8 @@ impl TerminalCaps {
             osc52: osc_on,
             focus_events: true,
             bracketed_paste: true,
+            kitty_graphics,
+            is_tmux,
         }
     }
 }
@@ -115,4 +124,65 @@ where
     }
 
     ColorSupport::Ansi16
+}
+
+fn detect_tmux<F>(env_lookup: &mut F) -> bool
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    env_lookup("TERM")
+        .as_deref()
+        .is_some_and(|t| t.starts_with("tmux"))
+        || env_lookup("TERM_PROGRAM").as_deref() == Some("tmux")
+        || env_lookup("TMUX").is_some_and(|v| !v.is_empty())
+}
+
+fn detect_kitty_graphics<F>(
+    osc_on: bool,
+    is_tmux: bool,
+    has_7577_token: bool,
+    env_lookup: &mut F,
+) -> bool
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if !osc_on || is_tmux {
+        return false;
+    }
+
+    let term = env_lookup("TERM");
+    if term
+        .as_deref()
+        .is_some_and(|t| t.eq_ignore_ascii_case("dumb"))
+    {
+        return false;
+    }
+
+    let term_program = env_lookup("TERM_PROGRAM");
+    if env_lookup("WEZTERM_EXECUTABLE").is_some_and(|v| !v.is_empty())
+        || term_program
+            .as_deref()
+            .is_some_and(|tp| tp.to_ascii_lowercase().contains("wezterm"))
+        || env_lookup("KONSOLE_VERSION").is_some_and(|v| !v.is_empty())
+    {
+        return false;
+    }
+
+    let term_matches = term.as_deref().is_some_and(|t| {
+        let lower = t.to_ascii_lowercase();
+        lower.contains("kitty") || lower.contains("ghostty") || lower == "xterm-rex"
+    });
+    let program_matches = term_program.as_deref().is_some_and(|tp| {
+        matches!(
+            tp.to_ascii_lowercase().as_str(),
+            "kitty" | "ghostty" | "rex"
+        )
+    });
+
+    term_matches
+        || program_matches
+        || has_7577_token
+        || env_lookup("KITTY_WINDOW_ID").is_some_and(|v| !v.is_empty())
+        || env_lookup("GHOSTTY_RESOURCES_DIR").is_some_and(|v| !v.is_empty())
+        || env_lookup("REX_SESSION").is_some_and(|v| !v.is_empty())
 }

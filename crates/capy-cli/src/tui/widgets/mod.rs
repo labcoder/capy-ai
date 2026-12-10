@@ -12,6 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::term::osc8::LinkSpan;
+use crate::tui::images::ImageLoadRequest;
 use crate::tui::keymap::Focus;
 use crate::tui::motion::{MotionController, MotionRegions};
 use crate::tui::state::AttachState;
@@ -25,6 +26,8 @@ pub const NARROW_BREAKPOINT: u16 = 80;
 pub struct FrameRegions {
     pub motion: MotionRegions,
     pub links: Vec<LinkSpan>,
+    pub excluded_rects: Vec<Rect>,
+    pub image_requests: Vec<ImageLoadRequest>,
     pub viewport_height: u16,
     pub max_scroll: u16,
 }
@@ -32,7 +35,7 @@ pub struct FrameRegions {
 /// Renders the entire `capy attach` frame into `frame`.
 pub fn render(
     frame: &mut Frame<'_>,
-    state: &AttachState,
+    state: &mut AttachState,
     theme: Theme,
     motion: &MotionController,
 ) -> FrameRegions {
@@ -62,6 +65,8 @@ pub fn render(
 
     header::render(frame, root[0], state, theme);
 
+    let occluding_modal = state.modal.as_ref().map(|m| modal::modal_rect(area, m));
+
     let (transcript_area, drawer_area) = split_main_area(root[1], state);
     if let Some(drawer) = drawer_area {
         subagents::render(frame, drawer, state, theme);
@@ -74,9 +79,13 @@ pub fn render(
         state,
         theme,
         motion.is_reduced_motion(),
+        area.width,
+        occluding_modal,
     );
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
+    regions.excluded_rects = tx_out.excluded_rects;
+    regions.image_requests = tx_out.image_requests;
     regions.viewport_height = tx_out.viewport_height;
     regions.max_scroll = tx_out.max_scroll;
 

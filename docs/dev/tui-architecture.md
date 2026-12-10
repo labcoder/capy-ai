@@ -3,7 +3,9 @@
 Both `capy attach` and `capy tui` (Mission Control) are built directly on
 `ratatui 0.30.2`, `crossterm 0.29`, `ratatui-textarea 0.9.5`,
 `tui-markdown 0.3.13` (`default-features = false`, avoiding
-`syntect`/`onig`/`two-face`), and `tachyonfx 0.25.3`
+`syntect`/`onig`/`two-face`), `ratatui-image 12.0.0`
+(`default-features = false, features = ["crossterm"]`, avoiding `chafa-dyn`
+and C/cmake dependencies), and `tachyonfx 0.25.3`
 (`default-features = false, features = ["std-duration"]`).
 
 The entire TUI layer compiles with `#![forbid(unsafe_code)]`, maintains a single
@@ -17,6 +19,7 @@ Ratatui's `TestBackend`.
 crates/capy-cli/src/tui/
   mod.rs             AttachParams, MissionParams, MissionView + public exports
   theme.rs           monochrome chrome, one semantic accent, transparent StyleSheet
+  images.rs          ImageMode, non-mutating protocol picker, 16-entry LRU ImageCache
   keymap.rs          capy attach Focus × KeyEvent -> KeyAction router
   motion.rs          tachyonfx calm motion controller, <= 8 fps rail, FocusLost pause
   osc_backend.rs     Osc8Backend<B> post-render hyperlink stamper + DEC 2026 markers
@@ -132,9 +135,24 @@ Key routing avoids every legacy terminal and Emacs editor collision:
 - **0 FPS at rest and on focus-out:** `Event::FocusLost` (`CSI ?1004`) pauses
   both `MotionController` (`next_tick() == None`) and the 30s snapshot refresh
   timer. `--reduced-motion` / `CAPY_REDUCED_MOTION=1` disables all motion.
-- **`excluded_rects` protection:** Every `tachyonfx` effect applies a
-  `CellFilter::NoneOf` exclusion mask so v2 Kitty Graphics `U=1` placeholder
-  cells are never modified.
+- **Kitty Graphics `U=1` + `tachyonfx` `excluded_rects` boundary:**
+  - `images::select_image_protocol` derives the active protocol (`Kitty`,
+    `Halfblocks`, or `Off`) from `TerminalCaps`, `OscPolicy`, and
+    viewport width (`>= 60` cols for Kitty; `--no-osc` always suppresses
+    Kitty escapes), reading cell dimensions via `TIOCGWINSZ` without querying
+    stdio or calling `ratatui_image::picker::Picker` constructors that shell
+    out to `tmux set -p allow-passthrough on`.
+  - `widgets::transcript` renders images via `SlicedProtocol` /
+    `SlicedImage` so partial vertical scrolling works cleanly, collects
+    every visible image `Rect` into `excluded_rects`, and passes
+    `&excluded_rects` into `MotionController::apply`, which builds a
+    `CellFilter::NoneOf` mask so `tachyonfx` effects (backdrop dim,
+    drawers, streaming rail) never overwrite Kitty `U=1` foreground/diacritic
+    cells.
+  - When an active modal (`CommandPalette`, `ModelPicker`, `Help`)
+    intersects an image `Rect`, the occluded image is hidden cleanly so
+    `Clear`/overlay rendering never corrupts Kitty placeholders or consumes a
+    first-frame `a=T,U=1` transmit sequence.
 - **OSC 7501 ownership:** `capy attach` uses `OwnershipMode::Attach` (root +
   bounded child subagents capped at 32); `capy tui` uses
   `OwnershipMode::Dashboard` (root-only aggregate summary, never publishing

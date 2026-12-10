@@ -385,21 +385,64 @@ impl CapyClient {
 
     /// Downloads raw bytes from a presigned URL without sending an `Authorization` header.
     pub(crate) async fn get_presigned_bytes(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        self.get_presigned_bytes_inner(url, None).await
+    }
+
+    /// Downloads raw bytes from a presigned URL without sending an `Authorization` header,
+    /// aborting immediately if `Content-Length` or streamed bytes exceed `max_bytes`.
+    pub(crate) async fn get_presigned_bytes_bounded(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ApiError> {
+        self.get_presigned_bytes_inner(url, Some(max_bytes)).await
+    }
+
+    async fn get_presigned_bytes_inner(
+        &self,
+        url: &str,
+        max_bytes: Option<usize>,
+    ) -> Result<Vec<u8>, ApiError> {
         let parsed = parse_presigned_url(url)?;
-        let resp = self.http.get(parsed.clone()).send().await?;
+        let mut resp = self.http.get(parsed.clone()).send().await?;
         let status = resp.status();
-        if status.is_success() {
-            let bytes = resp.bytes().await?;
-            return Ok(bytes.to_vec());
+        if !status.is_success() {
+            let headers = resp.headers().clone();
+            let body_text = resp.text().await.unwrap_or_default();
+            return Err(ApiError::from_http_response(
+                status,
+                &headers,
+                &body_text,
+                parsed.path(),
+            ));
         }
-        let headers = resp.headers().clone();
-        let body_text = resp.text().await.unwrap_or_default();
-        Err(ApiError::from_http_response(
-            status,
-            &headers,
-            &body_text,
-            parsed.path(),
-        ))
+
+        if let Some(limit) = max_bytes {
+            if let Some(len) = resp.content_length()
+                && len > limit as u64
+            {
+                return Err(ApiError::FileTooLarge {
+                    message: format!("download size ({len} bytes) exceeds limit ({limit} bytes)"),
+                });
+            }
+            let cap = resp
+                .content_length()
+                .and_then(|l| usize::try_from(l).ok())
+                .map_or(0, |l| l.min(limit));
+            let mut buf = Vec::with_capacity(cap);
+            while let Some(chunk) = resp.chunk().await? {
+                if buf.len().saturating_add(chunk.len()) > limit {
+                    return Err(ApiError::FileTooLarge {
+                        message: format!("download exceeds limit ({limit} bytes)"),
+                    });
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Ok(buf)
+        } else {
+            let bytes = resp.bytes().await?;
+            Ok(bytes.to_vec())
+        }
     }
 }
 

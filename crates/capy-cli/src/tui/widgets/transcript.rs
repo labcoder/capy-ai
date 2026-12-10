@@ -2,7 +2,7 @@
 
 use capy_api::models::{Message, MessageSource, Thread, ThreadAsk, ThreadAskKind};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Constraint, Direction, Layout, Rect, Size};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
@@ -11,6 +11,11 @@ use tui_markdown::{Options, from_str_with_options};
 use crate::output::format_bytes;
 use crate::term::osc8::LinkSpan;
 use crate::term::sanitize::{sanitize_single_line, validate_http_url};
+use crate::tui::images::{
+    ImageLoadRequest, ImageMode, ImageProtocol, ImageStatus, MAX_IMAGE_ROWS,
+    MIN_PREVIEW_INNER_COLS, is_supported_image_attachment, render_sliced_image,
+    select_image_protocol,
+};
 use crate::tui::keymap::Focus;
 use crate::tui::state::{AskReplyState, AttachState};
 use crate::tui::theme::Theme;
@@ -20,6 +25,8 @@ const BRAILLE_SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "
 pub struct TranscriptRenderOutput {
     pub streaming_rail: Option<Rect>,
     pub links: Vec<LinkSpan>,
+    pub excluded_rects: Vec<Rect>,
+    pub image_requests: Vec<ImageLoadRequest>,
     pub viewport_height: u16,
     pub max_scroll: u16,
 }
@@ -29,30 +36,58 @@ struct RenderedRow {
     is_streaming_rail: bool,
 }
 
+struct ImagePlacement {
+    file_id: String,
+    row_start: usize,
+    size: Size,
+    x_offset: u16,
+}
+
+struct AttachmentRow {
+    file_id: String,
+    size_bytes: f64,
+    row_idx: usize,
+}
+
+struct BuiltTranscript {
+    rows: Vec<RenderedRow>,
+    placements: Vec<ImagePlacement>,
+    attachment_rows: Vec<AttachmentRow>,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
-    state: &AttachState,
+    state: &mut AttachState,
     theme: Theme,
     reduced_motion: bool,
+    viewport_cols: u16,
+    occluding_rect: Option<Rect>,
 ) -> TranscriptRenderOutput {
+    let focused = state.focus == Focus::Transcript;
     render_with_focus(
         frame,
         area,
         state,
         theme,
         reduced_motion,
-        state.focus == Focus::Transcript,
+        focused,
+        viewport_cols,
+        occluding_rect,
     )
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn render_with_focus(
     frame: &mut Frame<'_>,
     area: Rect,
-    state: &AttachState,
+    state: &mut AttachState,
     theme: Theme,
     reduced_motion: bool,
     focused: bool,
+    viewport_cols: u16,
+    occluding_rect: Option<Rect>,
 ) -> TranscriptRenderOutput {
     let mut links = Vec::new();
     let show_banner = should_show_ask_banner(state);
@@ -88,13 +123,30 @@ pub(crate) fn render_with_focus(
         return TranscriptRenderOutput {
             streaming_rail: None,
             links,
+            excluded_rects: Vec::new(),
+            image_requests: Vec::new(),
             viewport_height: 0,
             max_scroll: 0,
         };
     }
 
-    let rows = build_transcript_rows(state, theme, inner.width, reduced_motion);
-    let total_lines = u16::try_from(rows.len()).unwrap_or(u16::MAX);
+    let protocol = select_image_protocol(
+        state.image_mode,
+        state.image_config.caps,
+        state.image_config.osc_policy,
+        viewport_cols,
+    );
+    let can_preview_images =
+        protocol != ImageProtocol::Off && inner.width >= MIN_PREVIEW_INNER_COLS;
+
+    let built = build_transcript_rows(
+        state,
+        theme,
+        inner.width,
+        reduced_motion,
+        can_preview_images,
+    );
+    let total_lines = u16::try_from(built.rows.len()).unwrap_or(u16::MAX);
     let max_scroll = total_lines.saturating_sub(inner.height);
     let clamped_offset = if state.follow {
         0
@@ -102,13 +154,13 @@ pub(crate) fn render_with_focus(
         state.scroll_offset.min(max_scroll)
     };
     let start_idx = usize::from(max_scroll.saturating_sub(clamped_offset));
-    let end_idx = (start_idx + usize::from(inner.height)).min(rows.len());
+    let end_idx = (start_idx + usize::from(inner.height)).min(built.rows.len());
 
     let mut visible_lines = Vec::with_capacity(end_idx.saturating_sub(start_idx));
     let mut rail_first_y: Option<u16> = None;
     let mut rail_last_y: Option<u16> = None;
 
-    for (row_offset, row) in rows[start_idx..end_idx].iter().enumerate() {
+    for (row_offset, row) in built.rows[start_idx..end_idx].iter().enumerate() {
         let screen_y = inner
             .y
             .saturating_add(u16::try_from(row_offset).unwrap_or(0));
@@ -121,6 +173,24 @@ pub(crate) fn render_with_focus(
     }
 
     frame.render_widget(Paragraph::new(visible_lines), inner);
+
+    let excluded_rects = if can_preview_images {
+        render_visible_images(
+            frame,
+            inner,
+            state,
+            &built.placements,
+            start_idx,
+            end_idx,
+            protocol,
+            occluding_rect,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let image_requests =
+        collect_visible_image_requests(state, &built.attachment_rows, start_idx, end_idx, protocol);
 
     let streaming_rail = match (rail_first_y, rail_last_y) {
         (Some(top), Some(bottom)) => Some(Rect::new(
@@ -135,9 +205,106 @@ pub(crate) fn render_with_focus(
     TranscriptRenderOutput {
         streaming_rail,
         links,
+        excluded_rects,
+        image_requests,
         viewport_height: inner.height,
         max_scroll,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_visible_images(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    state: &mut AttachState,
+    placements: &[ImagePlacement],
+    start_idx: usize,
+    end_idx: usize,
+    protocol: ImageProtocol,
+    occluding_rect: Option<Rect>,
+) -> Vec<Rect> {
+    let mut excluded_rects = Vec::new();
+    let font_size = state.image_config.font_size;
+    let is_tmux = state.image_config.caps.is_tmux;
+
+    for placement in placements {
+        let row_end = placement
+            .row_start
+            .saturating_add(usize::from(placement.size.height));
+        if row_end <= start_idx || placement.row_start >= end_idx {
+            continue;
+        }
+        let vis_top = placement.row_start.max(start_idx);
+        let vis_bot = row_end.min(end_idx);
+        let vis_h = u16::try_from(vis_bot.saturating_sub(vis_top)).unwrap_or(0);
+        let vis_w = placement
+            .size
+            .width
+            .min(inner.width.saturating_sub(placement.x_offset));
+        if vis_h == 0 || vis_w == 0 {
+            continue;
+        }
+        let screen_y = inner
+            .y
+            .saturating_add(u16::try_from(vis_top.saturating_sub(start_idx)).unwrap_or(0));
+        let screen_x = inner.x.saturating_add(placement.x_offset);
+        let img_rect = Rect::new(screen_x, screen_y, vis_w, vis_h);
+
+        // Hide overlapping previews cleanly when a modal/overlay intersects them so
+        // Clear/overlay drawing never corrupts Kitty U=1 placeholder cells.
+        if occluding_rect.is_some_and(|modal| modal.intersects(img_rect)) {
+            continue;
+        }
+
+        let rel_y = i16::try_from(
+            isize::try_from(placement.row_start).unwrap_or(isize::MAX)
+                - isize::try_from(start_idx).unwrap_or(0),
+        )
+        .unwrap_or(0);
+        if let Some(sliced) = state.image_cache.get_or_encode_sliced(
+            &placement.file_id,
+            protocol,
+            placement.size,
+            font_size,
+            is_tmux,
+        ) {
+            render_sliced_image(frame, inner, sliced, placement.x_offset, rel_y);
+            excluded_rects.push(img_rect);
+        }
+    }
+
+    excluded_rects
+}
+
+fn collect_visible_image_requests(
+    state: &AttachState,
+    attachment_rows: &[AttachmentRow],
+    start_idx: usize,
+    end_idx: usize,
+    protocol: ImageProtocol,
+) -> Vec<ImageLoadRequest> {
+    let mut requests = Vec::new();
+    if protocol == ImageProtocol::Off {
+        return requests;
+    }
+    for att_row in attachment_rows {
+        if att_row.row_idx >= start_idx
+            && att_row.row_idx < end_idx
+            && matches!(
+                state.image_cache.status(&att_row.file_id),
+                ImageStatus::Idle
+            )
+            && !requests
+                .iter()
+                .any(|req: &ImageLoadRequest| req.file_id == att_row.file_id)
+        {
+            requests.push(ImageLoadRequest {
+                file_id: att_row.file_id.clone(),
+                size_bytes: att_row.size_bytes,
+            });
+        }
+    }
+    requests
 }
 
 fn should_show_ask_banner(state: &AttachState) -> bool {
@@ -287,9 +454,12 @@ fn build_transcript_rows(
     theme: Theme,
     width: u16,
     reduced_motion: bool,
-) -> Vec<RenderedRow> {
+    can_preview_images: bool,
+) -> BuiltTranscript {
     let reducer = state.active_reducer();
     let mut rows = Vec::new();
+    let mut placements = Vec::new();
+    let mut attachment_rows = Vec::new();
     let max_cols = usize::from(width.max(8));
 
     if reducer.messages().is_empty()
@@ -300,11 +470,25 @@ fn build_transcript_rows(
             line: Line::from(Span::styled("No messages yet.", theme.dim())),
             is_streaming_rail: false,
         });
-        return rows;
+        return BuiltTranscript {
+            rows,
+            placements,
+            attachment_rows,
+        };
     }
 
     for msg in reducer.messages() {
-        append_committed_message(&mut rows, msg, state.expand_tools, theme, width, max_cols);
+        append_committed_message(
+            &mut rows,
+            &mut placements,
+            &mut attachment_rows,
+            msg,
+            state,
+            theme,
+            width,
+            max_cols,
+            can_preview_images,
+        );
     }
 
     let spinner = if reduced_motion {
@@ -350,16 +534,24 @@ fn build_transcript_rows(
         );
     }
 
-    rows
+    BuiltTranscript {
+        rows,
+        placements,
+        attachment_rows,
+    }
 }
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn append_committed_message(
     rows: &mut Vec<RenderedRow>,
+    placements: &mut Vec<ImagePlacement>,
+    attachment_rows: &mut Vec<AttachmentRow>,
     msg: &Message,
-    expand_tools: bool,
+    state: &AttachState,
     theme: Theme,
     width: u16,
     max_cols: usize,
+    can_preview_images: bool,
 ) {
     match &msg.source {
         MessageSource::User => {
@@ -384,7 +576,17 @@ fn append_committed_message(
                 theme.text(),
                 max_cols,
             );
-            append_attachments(rows, msg, theme, max_cols);
+            append_attachments(
+                rows,
+                placements,
+                attachment_rows,
+                msg,
+                state,
+                theme,
+                width,
+                max_cols,
+                can_preview_images,
+            );
             rows.push(blank_row());
         }
         MessageSource::Assistant => {
@@ -396,7 +598,17 @@ fn append_committed_message(
                 is_streaming_rail: false,
             });
             append_markdown_with_rail(rows, &msg.text, "│ ", theme.dim(), false, theme, width);
-            append_attachments(rows, msg, theme, max_cols);
+            append_attachments(
+                rows,
+                placements,
+                attachment_rows,
+                msg,
+                state,
+                theme,
+                width,
+                max_cols,
+                can_preview_images,
+            );
             rows.push(blank_row());
         }
         MessageSource::Tool => {
@@ -419,10 +631,20 @@ fn append_committed_message(
                 line: Line::from(Span::styled(pill, theme.dim())),
                 is_streaming_rail: false,
             });
-            if expand_tools && !msg.text.trim().is_empty() {
+            if state.expand_tools && !msg.text.trim().is_empty() {
                 append_plain_wrapped(rows, &msg.text, "  │ ", theme.dim(), theme.dim(), max_cols);
             }
-            append_attachments(rows, msg, theme, max_cols);
+            append_attachments(
+                rows,
+                placements,
+                attachment_rows,
+                msg,
+                state,
+                theme,
+                width,
+                max_cols,
+                can_preview_images,
+            );
         }
         MessageSource::Unknown(kind) => {
             let label = sanitize_single_line(kind);
@@ -431,21 +653,104 @@ fn append_committed_message(
                 is_streaming_rail: false,
             });
             append_plain_wrapped(rows, &msg.text, "  ", theme.dim(), theme.text(), max_cols);
+            append_attachments(
+                rows,
+                placements,
+                attachment_rows,
+                msg,
+                state,
+                theme,
+                width,
+                max_cols,
+                can_preview_images,
+            );
             rows.push(blank_row());
         }
     }
 }
 
-fn append_attachments(rows: &mut Vec<RenderedRow>, msg: &Message, theme: Theme, max_cols: usize) {
+#[allow(clippy::too_many_arguments)]
+fn append_attachments(
+    rows: &mut Vec<RenderedRow>,
+    placements: &mut Vec<ImagePlacement>,
+    attachment_rows: &mut Vec<AttachmentRow>,
+    msg: &Message,
+    state: &AttachState,
+    theme: Theme,
+    inner_width: u16,
+    max_cols: usize,
+    can_preview_images: bool,
+) {
     for att in &msg.attachments {
         let name = sanitize_single_line(&att.file.name);
         let mime = sanitize_single_line(&att.file.media_type);
         let size = format_bytes(att.file.size_bytes);
-        let card = format!("  📎 {name} ({size}, {mime})");
+        let is_img = is_supported_image_attachment(&att.file);
+
+        if !is_img {
+            let card = format!("  📎 {name} ({size}, {mime})");
+            rows.push(RenderedRow {
+                line: Line::from(Span::styled(clip(&card, max_cols), theme.dim())),
+                is_streaming_rail: false,
+            });
+            continue;
+        }
+
+        let card_row_idx = rows.len();
+        let status = state.image_cache.status(&att.file.file_id);
+        let suffix = match status {
+            ImageStatus::Idle => {
+                attachment_rows.push(AttachmentRow {
+                    file_id: att.file.file_id.clone(),
+                    size_bytes: att.file.size_bytes,
+                    row_idx: card_row_idx,
+                });
+                if state.image_mode == ImageMode::Off {
+                    " [images: off]".to_owned()
+                } else {
+                    String::new()
+                }
+            }
+            ImageStatus::Loading => " · loading preview…".to_owned(),
+            ImageStatus::TooLarge => " · preview skipped (>10 MiB)".to_owned(),
+            ImageStatus::Failed(reason) => {
+                format!(" · preview unavailable: {}", sanitize_single_line(reason))
+            }
+            ImageStatus::Ready { .. } => {
+                if state.image_mode == ImageMode::Off {
+                    " [images: off]".to_owned()
+                } else {
+                    String::new()
+                }
+            }
+        };
+
+        let card = format!("  📎 {name} ({size}, {mime}){suffix}");
         rows.push(RenderedRow {
             line: Line::from(Span::styled(clip(&card, max_cols), theme.dim())),
             is_streaming_rail: false,
         });
+
+        if can_preview_images
+            && matches!(status, ImageStatus::Ready { .. })
+            && let Some(img_size) = state.image_cache.preview_cell_size(
+                &att.file.file_id,
+                inner_width.saturating_sub(2),
+                MAX_IMAGE_ROWS,
+                state.image_config.font_size,
+            )
+        {
+            let row_start = rows.len();
+            for _ in 0..img_size.height {
+                rows.push(blank_row());
+            }
+            placements.push(ImagePlacement {
+                file_id: att.file.file_id.clone(),
+                row_start,
+                size: img_size,
+                x_offset: 2,
+            });
+        }
     }
 }
 
