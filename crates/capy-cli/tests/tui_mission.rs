@@ -389,10 +389,16 @@ fn crew_tree_expand_collapse_renders_branches_and_deduplicates_captains() {
 
 #[test]
 fn focus_modal_composer_blocks_all_navigation_keys_and_ignores_release_events() {
-    let guarded_chars = ['1', '2', 'd', 's', 'r', 'j', 'k', 'q', 'b', 'o', '?', ':'];
+    let guarded_chars = [
+        '1', '2', '3', 'd', 's', 'r', 'j', 'k', 'q', 'b', 'o', '?', ':',
+    ];
     for ch in guarded_chars {
         let ev = key(KeyCode::Char(ch), KeyModifiers::NONE);
-        for view_kind in [MissionView::Captains, MissionView::Inbox] {
+        for view_kind in [
+            MissionView::Captains,
+            MissionView::Inbox,
+            MissionView::Overview,
+        ] {
             let act = map_mission_key(MissionFocus::Composer, view_kind, ev, false);
             assert_eq!(
                 act,
@@ -1166,4 +1172,152 @@ fn mission_control_renders_inline_png_protects_excluded_rects_and_cycles_g_in_na
     );
     assert_eq!(state.image_mode, ImageMode::Off);
     assert_eq!(state.chat.as_ref().unwrap().composer.lines(), &["g"]);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn overview_view_lazy_loads_handles_403_balance_and_renders_wide_and_narrow() {
+    use capy_ai::tui::mission::overview::UsageBalanceStatus;
+    use capy_api::models::{
+        Issue, IssuePriority, IssueState, IssueStateRef, IssueStateType, Project, ProjectRepo,
+        ProjectRepoMode, Visibility,
+    };
+
+    let falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        1,
+        1,
+    );
+    let crew_thread = sample_thread(
+        "jam_crew_1",
+        "Build overview",
+        ThreadStatus::Waiting,
+        Some(("jam_cap_falcon", "Falcon")),
+        Some(conv_ask("ask_1", "Ready?")),
+    );
+
+    let mut state = MissionState::new(
+        MissionView::Captains,
+        Some("REXC · Rex Capy".to_owned()),
+        true,
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon],
+            threads: vec![crew_thread],
+        },
+    );
+
+    // Pressing '3' enters View 3 and triggers lazy LoadOverview exactly once.
+    let enter_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('3'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.view, MissionView::Overview);
+    assert!(enter_fx.contains(&MissionEffect::LoadOverview));
+
+    // Switching back to '1' and returning to '3' does NOT re-fetch (zero polling storms).
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('1'), KeyModifiers::NONE)),
+    );
+    let reenter_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('3'), KeyModifiers::NONE)),
+    );
+    assert!(!reenter_fx.contains(&MissionEffect::LoadOverview));
+
+    // Explicit 'r' in View 3 DOES refresh Overview + snapshot.
+    let refresh_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('r'), KeyModifiers::NONE)),
+    );
+    assert!(refresh_fx.contains(&MissionEffect::LoadOverview));
+    assert!(refresh_fx.contains(&MissionEffect::RefreshSnapshot));
+
+    let projects = vec![Project {
+        id: "proj_rexc".to_owned(),
+        name: "Rex Capy".to_owned(),
+        description: None,
+        code: "REXC".to_owned(),
+        visibility: Visibility::Org,
+        repos: vec![ProjectRepo {
+            repo_full_name: "labcoder/capy-ai".to_owned(),
+            base_branch: "main".to_owned(),
+            mode: ProjectRepoMode::Primary,
+        }],
+        created_at: "2026-12-01T00:00:00Z".to_owned(),
+        updated_at: "2026-12-10T00:00:00Z".to_owned(),
+    }];
+    let issue_states = vec![
+        IssueState {
+            id: "st_prog".to_owned(),
+            name: "In progress".to_owned(),
+            kind: IssueStateType::Open,
+            icon: "half".to_owned(),
+            color: "blue".to_owned(),
+            is_default: false,
+        },
+        IssueState {
+            id: "st_todo".to_owned(),
+            name: "Todo".to_owned(),
+            kind: IssueStateType::Open,
+            icon: "empty".to_owned(),
+            color: "gray".to_owned(),
+            is_default: true,
+        },
+    ];
+    let open_issues = vec![Issue {
+        id: "iss_1".to_owned(),
+        code: "OSC-1608".to_owned(),
+        number: 1608,
+        project_id: "proj_rexc".to_owned(),
+        title: "Snapshot Project Overview".to_owned(),
+        state: IssueStateRef {
+            id: "st_prog".to_owned(),
+            name: "In progress".to_owned(),
+            kind: IssueStateType::Open,
+        },
+        priority: IssuePriority::High,
+        due_at: None,
+        parent_id: None,
+        visibility: Some(Visibility::Org),
+        assignees: vec![],
+        labels: vec![],
+        sub_issue_count: 0,
+        closed_sub_issue_count: 0,
+        open_blocker_count: 0,
+        created_at: "2026-12-10T00:00:00Z".to_owned(),
+        updated_at: "2026-12-10T07:00:00Z".to_owned(),
+        closed_at: None,
+    }];
+
+    // Load Overview with Forbidden (403) balance: view must render cleanly with "unavailable (403)".
+    let _ = reduce(
+        &mut state,
+        MissionAction::OverviewLoaded {
+            projects,
+            issue_states,
+            open_issues,
+            balance: UsageBalanceStatus::Forbidden,
+        },
+    );
+
+    let (wide, _) = render_text(&mut state, 110, 24);
+    assert!(wide.contains("[3] Overview"), "wide:\n{wide}");
+    assert!(wide.contains("unavailable (403)"), "wide:\n{wide}");
+    assert!(wide.contains("REXC"), "wide:\n{wide}");
+    assert!(wide.contains("In progress (1)"), "wide:\n{wide}");
+    assert!(wide.contains("Todo (0)"), "wide:\n{wide}");
+    assert!(wide.contains("OSC-1608"), "wide:\n{wide}");
+
+    let (narrow, _) = render_text(&mut state, 50, 18);
+    assert!(narrow.contains("[3] Over"), "narrow:\n{narrow}");
+    assert!(narrow.contains("unavailable (403)"), "narrow:\n{narrow}");
+    assert!(narrow.contains("REXC"), "narrow:\n{narrow}");
+    assert!(narrow.contains("OSC-1608"), "narrow:\n{narrow}");
 }
