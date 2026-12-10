@@ -156,6 +156,18 @@ Notes:
 - `capy reviews show` handles `200 null` gracefully when a PR has not been reviewed yet (printing `No review found for owner/repo#N` in text mode or `null` under `--json`).
 - `capy reviews triage` accepts 1 to 100 finding IDs per call.
 
+## Models
+
+List all models available to your API key with catalog IDs, display names, billing routes, and supported `reasoningModes` (`GET /models`):
+
+```sh
+capy models ls [--search <Q>]
+```
+
+Notes:
+- `--search <Q>` filters case-insensitively across model `id`, display `name`, and `billing` connection.
+- `--json` emits the full `{ items, default }` catalog response (filtered when `--search` is given); `-q` outputs canonical model IDs only.
+
 ## Usage & Credit Balance
 
 `capy usage` reports billed spend in **USD** (explicitly distinct from per-thread `totalCredits` counters shown on threads and Captains).
