@@ -113,6 +113,13 @@ pub enum ApiError {
         message: String,
     },
 
+    /// SSE protocol violation, malformed frame, buffer limit exceeded, or in-stream error.
+    #[error("stream error: {message}")]
+    Stream {
+        /// Human-readable description of the stream failure.
+        message: String,
+    },
+
     /// Client configuration or local input validation error.
     #[error("invalid client configuration: {0}")]
     InvalidConfig(String),

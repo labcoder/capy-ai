@@ -158,6 +158,10 @@ impl CapyClient {
         &self.api_key
     }
 
+    pub(crate) fn max_retry_delay(&self) -> Duration {
+        self.max_retry_delay
+    }
+
     pub(crate) fn endpoint_url(
         &self,
         segments: &[&str],
