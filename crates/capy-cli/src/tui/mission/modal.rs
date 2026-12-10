@@ -24,6 +24,7 @@ pub enum MissionModal {
 pub enum MissionPaletteCommand {
     ViewCaptains,
     ViewInbox,
+    ViewOverview,
     FocusComposer,
     ToggleDigest,
     ToggleSubagents,
@@ -43,6 +44,7 @@ impl MissionPaletteCommand {
     pub const ALL: &'static [Self] = &[
         Self::ViewCaptains,
         Self::ViewInbox,
+        Self::ViewOverview,
         Self::FocusComposer,
         Self::ToggleDigest,
         Self::ToggleSubagents,
@@ -62,6 +64,7 @@ impl MissionPaletteCommand {
         match self {
             Self::ViewCaptains => "Switch to Captains & Chat view",
             Self::ViewInbox => "Switch to Needs-You Inbox",
+            Self::ViewOverview => "Switch to Project Overview",
             Self::FocusComposer => "Focus composer",
             Self::ToggleDigest => "Toggle Captain digest inspector",
             Self::ToggleSubagents => "Toggle subagents drawer",
@@ -82,6 +85,7 @@ impl MissionPaletteCommand {
         match self {
             Self::ViewCaptains => "1",
             Self::ViewInbox => "2",
+            Self::ViewOverview => "3",
             Self::FocusComposer => "i",
             Self::ToggleDigest => "d",
             Self::ToggleSubagents => "s",
@@ -200,6 +204,13 @@ fn execute_palette_command(
             apply_key_action(
                 state,
                 MissionKeyAction::SwitchView(MissionView::Inbox),
+                effects,
+            );
+        }
+        MissionPaletteCommand::ViewOverview => {
+            apply_key_action(
+                state,
+                MissionKeyAction::SwitchView(MissionView::Overview),
                 effects,
             );
         }

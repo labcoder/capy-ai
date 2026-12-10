@@ -120,6 +120,55 @@ Notes:
 - `capy tail` without `--since` fetches the latest transcript page first so full history is not replayed, then streams live frames with automatic `Last-Event-ID` reconnects.
 - `capy attachments get` downloads from the presigned URL without sending an `Authorization` header.
 
+## Issues
+
+Issue workflow state names (`--state`) and label names (`--add-label` / `--rm-label`) resolve case-insensitively against organization-configured states (`GET /issue-states`) and labels (`GET /issue-labels`), falling back cleanly to exact IDs and failing with exit code `2` on unknown or ambiguous names.
+
+```sh
+capy issues ls [--project <P>] [--open|--closed|--all] [--state <NAME>] \
+  [--priority urgent|high|normal|low] [--search <Q>] [--limit <N>]
+capy issues show <CODE> [--comments] [--timeline]
+capy issues create --project <P> --title "..." [--desc "..."] [--state <NAME>] \
+  [--priority <P>] [--parent <CODE>]
+capy issues update <CODE> [--state <NAME>] [--priority <P>] [--title "..."] \
+  [--add-label <L>]... [--rm-label <L>]...
+capy issues comment <CODE> "..." [--reply-to <ID>] [--file <PATH>]...
+capy issues link <CODE> <PR_OR_THREAD>
+capy issues unlink <CODE> <PR_OR_THREAD>
+```
+
+Notes:
+- `--project` on `capy issues create` falls back to `CAPY_PROJECT`, an unambiguous git remote, or `default_project` in `config.toml`.
+- `capy issues update` with `--add-label` / `--rm-label` fetches the issue's existing labels and submits the merged `labelIds` set so unrelated labels stay intact.
+- `capy issues comment --file <PATH>` uploads attachments via `POST /files` + presigned `PUT` (without `Authorization`) before posting the comment.
+
+## Pull Request Reviews
+
+Pull request arguments use strict `<owner/repo#N>` syntax (non-empty owner, non-empty repo, positive integer PR number; invalid syntax exits `2`).
+
+```sh
+capy reviews start <owner/repo#N>
+capy reviews show <owner/repo#N>
+capy reviews triage <owner/repo#N> <FINDING_ID>... --status resolved|irrelevant|open [--reason "..."]
+```
+
+Notes:
+- `capy reviews show` handles `200 null` gracefully when a PR has not been reviewed yet (printing `No review found for owner/repo#N` in text mode or `null` under `--json`).
+- `capy reviews triage` accepts 1 to 100 finding IDs per call.
+
+## Usage & Credit Balance
+
+`capy usage` reports billed spend in **USD** (explicitly distinct from per-thread `totalCredits` counters shown on threads and Captains).
+
+```sh
+capy usage [--from <ISO>] [--to <ISO>] [--by model|member|thread|item] [--project <P>]
+capy usage balance
+```
+
+Notes:
+- Without `--project` and without `--by thread|item`, `capy usage` queries `GET /usage` for window totals, token counts, and model/member breakdowns. Passing `--project` or `--by thread|item` queries `GET /usage/series` across daily UTC buckets.
+- `capy usage balance` queries `GET /usage/balance` and clearly reports spendable USD credit balance (`unlimited`, dollar amount in `USD`, or `none`). Keys without org-wide billing scope receive `403` (exit code `3`).
+
 ## Exit Codes
 
 | Code | Meaning |

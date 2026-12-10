@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use capy_api::models::{DeliveryMode, ReasoningMode, ThreadStatus};
+use capy_api::models::{DeliveryMode, FindingStatus, IssuePriority, ReasoningMode, ThreadStatus};
 use clap::{Parser, Subcommand, ValueEnum};
 
 /// An unofficial CLI and TUI for Capy.
@@ -51,7 +51,7 @@ pub enum Command {
         /// Pre-select a specific thread ID (jam_...).
         #[arg(long)]
         thread: Option<String>,
-        /// Initial Mission Control view (captains or inbox).
+        /// Initial Mission Control view (captains, inbox, or overview).
         #[arg(long, value_enum, default_value_t = TuiViewArg::Captains)]
         view: TuiViewArg,
         /// Disable tachyonfx transitions and the breathing streaming rail.
@@ -191,6 +191,36 @@ pub enum Command {
     Attachments {
         #[command(subcommand)]
         command: AttachmentsCommand,
+    },
+
+    /// List, inspect, create, update, comment, and link issues.
+    Issues {
+        #[command(subcommand)]
+        command: IssuesCommand,
+    },
+
+    /// Start, inspect, and triage pull request code reviews.
+    Reviews {
+        #[command(subcommand)]
+        command: ReviewsCommand,
+    },
+
+    /// Inspect organization usage reports, time series, and credit balance.
+    Usage {
+        #[command(subcommand)]
+        command: Option<UsageCommand>,
+        /// Start of UTC window (ISO-8601 timestamp or YYYY-MM-DD).
+        #[arg(long)]
+        from: Option<String>,
+        /// End of UTC window (ISO-8601 timestamp or YYYY-MM-DD).
+        #[arg(long)]
+        to: Option<String>,
+        /// Group usage breakdown by dimension.
+        #[arg(long, value_enum)]
+        by: Option<UsageByArg>,
+        /// Scope series usage to a project code or ID.
+        #[arg(long)]
+        project: Option<String>,
     },
 }
 
@@ -515,10 +545,199 @@ pub enum AttachmentsCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+pub enum IssuesCommand {
+    /// List issues with optional filters.
+    Ls {
+        /// Filter by project code or ID.
+        #[arg(long)]
+        project: Option<String>,
+        /// List open issues only.
+        #[arg(long, conflicts_with_all = ["closed", "all"])]
+        open: bool,
+        /// List closed issues only.
+        #[arg(long, conflicts_with_all = ["open", "all"])]
+        closed: bool,
+        /// List both open and closed issues.
+        #[arg(long, conflicts_with_all = ["open", "closed"])]
+        all: bool,
+        /// Filter by organization workflow state name or ID.
+        #[arg(long)]
+        state: Option<String>,
+        /// Filter by priority.
+        #[arg(long, value_enum)]
+        priority: Option<IssuePriorityArg>,
+        /// Search issue titles and descriptions.
+        #[arg(long)]
+        search: Option<String>,
+        /// Maximum number of issues to return.
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// Show details for an issue by code.
+    Show {
+        /// Issue code (e.g. OSC-1608).
+        code: String,
+        /// Include issue comments.
+        #[arg(long)]
+        comments: bool,
+        /// Include issue timeline events.
+        #[arg(long)]
+        timeline: bool,
+    },
+    /// Create a new issue.
+    Create {
+        /// Target project code or ID (falls back to `CAPY_PROJECT`, git remote, or config).
+        #[arg(long)]
+        project: Option<String>,
+        /// Issue title.
+        #[arg(long)]
+        title: String,
+        /// Optional Markdown description.
+        #[arg(long)]
+        desc: Option<String>,
+        /// Initial workflow state name or ID.
+        #[arg(long)]
+        state: Option<String>,
+        /// Issue priority.
+        #[arg(long, value_enum)]
+        priority: Option<IssuePriorityArg>,
+        /// Parent issue code (for creating a sub-issue).
+        #[arg(long)]
+        parent: Option<String>,
+    },
+    /// Update an issue's fields, workflow state, or labels.
+    Update {
+        /// Issue code (e.g. OSC-1608).
+        code: String,
+        /// New workflow state name or ID.
+        #[arg(long)]
+        state: Option<String>,
+        /// New priority.
+        #[arg(long, value_enum)]
+        priority: Option<IssuePriorityArg>,
+        /// New issue title.
+        #[arg(long)]
+        title: Option<String>,
+        /// Add a label by name or ID (repeatable).
+        #[arg(long = "add-label", value_name = "LABEL")]
+        add_label: Vec<String>,
+        /// Remove a label by name or ID (repeatable).
+        #[arg(long = "rm-label", value_name = "LABEL")]
+        rm_label: Vec<String>,
+    },
+    /// Post a comment on an issue.
+    Comment {
+        /// Issue code (e.g. OSC-1608).
+        code: String,
+        /// Comment body text.
+        body: String,
+        /// Reply to an existing comment ID.
+        #[arg(long)]
+        reply_to: Option<String>,
+        /// Attach one or more local files.
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<PathBuf>,
+    },
+    /// Link a GitHub pull request or Capy thread to an issue.
+    Link {
+        /// Issue code (e.g. OSC-1608).
+        code: String,
+        /// PR (owner/repo#N, repo#N, or URL) or thread code/ID.
+        target: String,
+    },
+    /// Unlink a GitHub pull request or Capy thread from an issue.
+    Unlink {
+        /// Issue code (e.g. OSC-1608).
+        code: String,
+        /// PR (owner/repo#N, repo#N, or URL) or thread code/ID.
+        target: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ReviewsCommand {
+    /// Start a code review round on a GitHub pull request.
+    Start {
+        /// Pull request reference (<owner/repo#N>).
+        pr: String,
+    },
+    /// Show the latest review state and findings for a pull request.
+    Show {
+        /// Pull request reference (<owner/repo#N>).
+        pr: String,
+    },
+    /// Triage one or more review findings on a pull request.
+    Triage {
+        /// Pull request reference (<owner/repo#N>).
+        pr: String,
+        /// One or more finding IDs to update (max 100).
+        #[arg(required = true, num_args = 1..)]
+        finding_ids: Vec<String>,
+        /// Target triage status.
+        #[arg(long, value_enum)]
+        status: FindingStatusArg,
+        /// Optional reason for the status change.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum UsageCommand {
+    /// Show the organization's remaining spendable USD credit balance.
+    Balance,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum IssuePriorityArg {
+    Urgent,
+    High,
+    Normal,
+    Low,
+}
+
+impl IssuePriorityArg {
+    pub const fn to_api(self) -> IssuePriority {
+        match self {
+            Self::Urgent => IssuePriority::Urgent,
+            Self::High => IssuePriority::High,
+            Self::Normal => IssuePriority::Normal,
+            Self::Low => IssuePriority::Low,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FindingStatusArg {
+    Resolved,
+    Irrelevant,
+    Open,
+}
+
+impl FindingStatusArg {
+    pub const fn to_api(self) -> FindingStatus {
+        match self {
+            Self::Resolved => FindingStatus::Resolved,
+            Self::Irrelevant => FindingStatus::Irrelevant,
+            Self::Open => FindingStatus::Open,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum UsageByArg {
+    Model,
+    Member,
+    Thread,
+    Item,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum TuiViewArg {
     Captains,
     Inbox,
+    Overview,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

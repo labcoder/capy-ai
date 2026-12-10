@@ -796,3 +796,329 @@ fn captains_crew_add_surfaces_confirm_access_hint_on_409() {
     let stderr = String::from_utf8(out.stderr).expect("utf8");
     assert!(stderr.contains("--confirm-access"), "stderr:\n{stderr}");
 }
+
+#[test]
+fn issues_ls_resolves_state_case_insensitively_and_rejects_unknown_or_ambiguous_state() {
+    let dir = TempDir::new("issues-ls");
+    let states_json = r#"{
+        "items": [
+            {"id":"st_open","name":"In progress","type":"open","icon":"half","color":"blue","isDefault":false},
+            {"id":"st_dup_1","name":"Blocked","type":"open","icon":"stop","color":"red","isDefault":false},
+            {"id":"st_dup_2","name":"blocked","type":"open","icon":"stop","color":"red","isDefault":false}
+        ]
+    }"#;
+    let issues_json = r#"{
+        "items": [{
+            "id":"iss_1","code":"OSC-1608","number":1608,"projectId":"proj_1",
+            "title":"T3.3","state":{"id":"st_open","name":"In progress","type":"open"},
+            "priority":"high","dueAt":null,"parentId":null,"visibility":"org",
+            "assignees":[],"labels":[],"subIssueCount":0,"closedSubIssueCount":0,
+            "openBlockerCount":0,"createdAt":"2026-12-10T00:00:00Z",
+            "updatedAt":"2026-12-10T00:05:00Z","closedAt":null
+        }],
+        "cursor": null
+    }"#;
+
+    let server = MockServer::start(vec![
+        StubResponse::json(200, states_json),
+        StubResponse::json(200, issues_json),
+        StubResponse::json(200, states_json),
+        StubResponse::json(200, states_json),
+    ]);
+    let env = [
+        ("CAPY_API_BASE_URL", server.base_url.as_str()),
+        ("CAPY_API_KEY", "capy_test_token"),
+    ];
+
+    let out = run_capy(
+        &dir.config_path(),
+        &["issues", "ls", "--open", "--state", "in progress", "--json"],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(0));
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("json");
+    assert_eq!(parsed[0]["code"], "OSC-1608");
+
+    let unknown = run_capy(
+        &dir.config_path(),
+        &["issues", "ls", "--state", "NoSuchState"],
+        &env,
+    );
+    assert_eq!(unknown.status.code(), Some(2));
+
+    let ambiguous = run_capy(
+        &dir.config_path(),
+        &["issues", "ls", "--state", "BLOCKED"],
+        &env,
+    );
+    assert_eq!(ambiguous.status.code(), Some(2));
+
+    let reqs = server.requests();
+    assert_eq!(reqs[0].target, "/api/v1/issue-states");
+    assert!(
+        reqs[1]
+            .target
+            .contains("/api/v1/issues?status=open&stateIds=st_open")
+    );
+}
+
+#[test]
+fn issues_update_merges_add_and_rm_labels_and_links_issue() {
+    let dir = TempDir::new("issues-update");
+    let detail_before = r#"{
+        "id":"iss_1","code":"OSC-1608","number":1608,"projectId":"proj_1",
+        "title":"T3.3","state":{"id":"st_1","name":"In progress","type":"open"},
+        "priority":"normal","dueAt":null,"parentId":null,"visibility":"org",
+        "assignees":[],"labels":[{"id":"lbl_keep","name":"cli"},{"id":"lbl_old","name":"stale"}],
+        "subIssueCount":0,"closedSubIssueCount":0,"openBlockerCount":0,
+        "createdAt":"2026-12-10T00:00:00Z","updatedAt":"2026-12-10T00:05:00Z","closedAt":null,
+        "description":"","creator":null,"parent":null,"subIssues":[],
+        "pullRequests":[],"threads":[],"files":[]
+    }"#;
+    let labels_json = r#"{
+        "items": [
+            {"id":"lbl_keep","name":"cli","color":"blue"},
+            {"id":"lbl_old","name":"stale","color":"gray"},
+            {"id":"lbl_new","name":"bug","color":"red"}
+        ],
+        "cursor": null
+    }"#;
+
+    let server = MockServer::start(vec![
+        StubResponse::json(200, detail_before),
+        StubResponse::json(200, labels_json),
+        StubResponse::json(200, detail_before),
+        StubResponse::json(200, detail_before),
+    ]);
+    let env = [
+        ("CAPY_API_BASE_URL", server.base_url.as_str()),
+        ("CAPY_API_KEY", "capy_test_token"),
+    ];
+
+    let out = run_capy(
+        &dir.config_path(),
+        &[
+            "issues",
+            "update",
+            "OSC-1608",
+            "--add-label",
+            "BUG",
+            "--rm-label",
+            "Stale",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(0));
+
+    let unlink_out = run_capy(
+        &dir.config_path(),
+        &[
+            "issues",
+            "unlink",
+            "OSC-1608",
+            "labcoder/capy-ai#10",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(unlink_out.status.code(), Some(0));
+
+    let reqs = server.requests();
+    let patch_req = reqs
+        .iter()
+        .find(|r| r.method == "PATCH")
+        .expect("PATCH /issues/OSC-1608");
+    let patch_body: Value = serde_json::from_slice(&patch_req.body).expect("patch json");
+    assert_eq!(
+        patch_body["labelIds"],
+        serde_json::json!(["lbl_keep", "lbl_new"])
+    );
+
+    let del_req = reqs
+        .iter()
+        .find(|r| r.method == "DELETE")
+        .expect("DELETE /issues/OSC-1608/links");
+    let del_body: Value = serde_json::from_slice(&del_req.body).expect("del json");
+    assert_eq!(del_body["ref"], "labcoder/capy-ai#10");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn reviews_parses_pr_refs_strictly_and_handles_200_null_and_triage() {
+    let dir = TempDir::new("reviews-cli");
+    let bad_refs = [
+        "capy-ai#10",
+        "labcoder/#10",
+        "/capy-ai#10",
+        "a/b/c#10",
+        "labcoder/capy-ai#0",
+        "labcoder/capy-ai#-3",
+        "labcoder/capy-ai#abc",
+        "labcoder/capy-ai",
+    ];
+    for bad in bad_refs {
+        let out = run_capy(&dir.config_path(), &["reviews", "show", bad], &[]);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "expected exit code 2 for invalid PR ref `{bad}`"
+        );
+    }
+
+    let triaged_json = r#"{
+        "threadId": "jam_rev_1",
+        "reviewedHeadSha": "abc123",
+        "currentRequestId": "req_1",
+        "rounds": [],
+        "findings": [{
+            "id": "f_1",
+            "ruleId": null,
+            "memory": null,
+            "telemetry": null,
+            "requestId": "req_1",
+            "observingHeadSha": "abc123",
+            "githubAnchor": null,
+            "kind": "issue",
+            "severity": "medium",
+            "confidence": "confirmed",
+            "category": "bug",
+            "summary": "Fix edge case",
+            "detail": null,
+            "suggestion": null,
+            "file": "src/main.rs",
+            "line": 5,
+            "startLine": null,
+            "files": null,
+            "status": "resolved",
+            "statusSource": "user",
+            "statusReason": "done",
+            "githubCommentId": null,
+            "humanResolvedAt": null,
+            "githubDeliveryExpired": false,
+            "humanResolvedBy": null,
+            "humanResolvedHeadSha": null,
+            "createdAt": "2026-12-10T00:00:00Z",
+            "updatedAt": "2026-12-10T00:01:00Z"
+        }]
+    }"#;
+
+    let server = MockServer::start(vec![
+        StubResponse::json(200, "null"),
+        StubResponse::json(200, "null"),
+        StubResponse::json(200, triaged_json),
+    ]);
+    let env = [
+        ("CAPY_API_BASE_URL", server.base_url.as_str()),
+        ("CAPY_API_KEY", "capy_test_token"),
+    ];
+
+    let show_plain = run_capy(
+        &dir.config_path(),
+        &["reviews", "show", "labcoder/capy-ai#99"],
+        &env,
+    );
+    assert_eq!(show_plain.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&show_plain.stdout).trim(),
+        "No review found for labcoder/capy-ai#99"
+    );
+
+    let show_json = run_capy(
+        &dir.config_path(),
+        &["reviews", "show", "labcoder/capy-ai#99", "--json"],
+        &env,
+    );
+    assert_eq!(show_json.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&show_json.stdout).trim(), "null");
+
+    let triage = run_capy(
+        &dir.config_path(),
+        &[
+            "reviews",
+            "triage",
+            "labcoder/capy-ai#10",
+            "f_1",
+            "--status",
+            "resolved",
+            "--reason",
+            "done",
+            "--json",
+        ],
+        &env,
+    );
+    assert_eq!(triage.status.code(), Some(0));
+    let reqs = server.requests();
+    let triage_body: Value = serde_json::from_slice(&reqs[2].body).expect("triage body");
+    assert_eq!(triage_body["repo"], "labcoder/capy-ai");
+    assert_eq!(triage_body["prNumber"], 10);
+    assert_eq!(triage_body["updates"][0]["findingId"], "f_1");
+    assert_eq!(triage_body["updates"][0]["status"], "resolved");
+    assert_eq!(triage_body["updates"][0]["reason"], "done");
+}
+
+#[test]
+fn usage_formats_report_series_and_usd_balance_honestly() {
+    let dir = TempDir::new("usage-cli");
+    let report_json = r#"{
+        "from": "2026-12-01T00:00:00Z",
+        "to": "2026-12-10T00:00:00Z",
+        "totals": {
+            "llmDollars": 5.0,
+            "imageDollars": 0.5,
+            "vmDollars": 1.25,
+            "totalDollars": 6.75,
+            "standaloneTokenFeeDollars": 0.0,
+            "billedDollars": 6.75
+        },
+        "tokens": {"inputTokens": 100, "outputTokens": 50, "cacheReadTokens": 0, "cacheWriteTokens": 0},
+        "members": [],
+        "models": [{
+            "model": "google/gemini-4-hydrogen",
+            "label": "Gemini 4 Hydrogen",
+            "dollars": 5.0,
+            "unbilled": false,
+            "tokens": {"inputTokens": 100, "outputTokens": 50, "cacheReadTokens": 0, "cacheWriteTokens": 0}
+        }],
+        "images": []
+    }"#;
+    let balance_json = r#"{
+        "currency": "USD",
+        "remainingDollars": 42.5,
+        "unlimited": false,
+        "periodStart": "2026-12-01T00:00:00Z",
+        "periodEnd": "2027-01-01T00:00:00Z"
+    }"#;
+
+    let server = MockServer::start(vec![
+        StubResponse::json(200, report_json),
+        StubResponse::json(200, balance_json),
+    ]);
+    let env = [
+        ("CAPY_API_BASE_URL", server.base_url.as_str()),
+        ("CAPY_API_KEY", "capy_test_token"),
+    ];
+
+    let rep_out = run_capy(&dir.config_path(), &["usage", "--by", "model"], &env);
+    assert_eq!(rep_out.status.code(), Some(0));
+    let rep_stdout = String::from_utf8_lossy(&rep_out.stdout);
+    assert!(
+        rep_stdout.contains("google/gemini-4-hydrogen\tGemini 4 Hydrogen\t$5.00\tfalse\t100\t50"),
+        "unexpected usage output:\n{rep_stdout}"
+    );
+
+    let bal_out = run_capy(&dir.config_path(), &["usage", "balance"], &env);
+    assert_eq!(bal_out.status.code(), Some(0));
+    let bal_stdout = String::from_utf8_lossy(&bal_out.stdout);
+    assert!(
+        bal_stdout.contains("remaining_credit_usd\t$42.50 USD (spendable USD credit)"),
+        "unexpected balance output:\n{bal_stdout}"
+    );
+
+    let bad_combo = run_capy(
+        &dir.config_path(),
+        &["usage", "--from", "2026-12-01", "balance"],
+        &env,
+    );
+    assert_eq!(bad_combo.status.code(), Some(2));
+}

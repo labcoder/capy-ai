@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use capy_api::models::{
-    Captain, CaptainDigest, DeliveryMode, Message, MessageFile, Subagent, Thread, ThreadAskKind,
-    ThreadStatus,
+    Captain, CaptainDigest, DeliveryMode, Issue, IssueState, Message, MessageFile, Project,
+    Subagent, Thread, ThreadAskKind, ThreadStatus,
 };
 use capy_api::stream::StreamFrame;
 use crossterm::event::KeyEvent;
@@ -22,6 +22,7 @@ use crate::tui::mission::actions::{apply_key_action, apply_mouse_scroll, apply_p
 use crate::tui::mission::digest::{DigestLoadStatus, DigestState};
 use crate::tui::mission::inbox::{InboxItem, build_inbox_items};
 use crate::tui::mission::keymap::{MissionFocus, map_mission_key};
+use crate::tui::mission::overview::{OverviewState, UsageBalanceStatus};
 use crate::tui::mission::tree::CrewTree;
 use crate::tui::modal::filtered_models;
 use crate::tui::osc_sync::build_mission_osc7501_record;
@@ -172,6 +173,13 @@ pub enum MissionAction {
         thread_id: String,
         file_id: String,
     },
+    OverviewLoaded {
+        projects: Vec<Project>,
+        issue_states: Vec<IssueState>,
+        open_issues: Vec<Issue>,
+        balance: UsageBalanceStatus,
+    },
+    OverviewFailed(String),
     Tick,
     FreshnessUpdated(u64),
 }
@@ -182,6 +190,7 @@ pub enum MissionEffect {
     RefreshSnapshot,
     LoadCaptainCrew(String),
     LoadCaptainDigest(String),
+    LoadOverview,
     FocusThread(String),
     FocusSubagentStream {
         thread_id: String,
@@ -229,6 +238,7 @@ pub struct MissionState {
     pub viewport_width: u16,
     pub tree: CrewTree,
     pub digest: DigestState,
+    pub overview: OverviewState,
     pub active_thread_id: Option<String>,
     pub chat: Option<AttachState>,
     pub inbox_cursor: usize,
@@ -262,6 +272,7 @@ impl MissionState {
             viewport_width: 120,
             tree: CrewTree::new(),
             digest: DigestState::default(),
+            overview: OverviewState::default(),
             active_thread_id: None,
             chat: None,
             inbox_cursor: 0,
@@ -781,6 +792,22 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
                 AttachAction::ImageTooLarge { file_id },
                 &mut effects,
             );
+        }
+        MissionAction::OverviewLoaded {
+            projects,
+            issue_states,
+            open_issues,
+            balance,
+        } => {
+            state
+                .overview
+                .apply_loaded(projects, issue_states, open_issues, balance);
+            state.dirty = true;
+        }
+        MissionAction::OverviewFailed(err) => {
+            state.overview.apply_failed(err.clone());
+            state.status_toast = Some(format!("Overview load failed: {err}"));
+            state.dirty = true;
         }
         MissionAction::Tick => {
             if let Some(chat) = &mut state.chat

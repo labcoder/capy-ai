@@ -68,6 +68,15 @@ pub(crate) fn apply_mouse_scroll(state: &mut MissionState, up: bool, lines: u16)
         state.dirty = true;
         return;
     }
+    if state.view == MissionView::Overview {
+        if up {
+            state.overview.scroll_up(lines);
+        } else {
+            state.overview.scroll_down(lines);
+        }
+        state.dirty = true;
+        return;
+    }
     if state.view == MissionView::Captains
         && let Some(active_id) = state.active_thread_id.clone()
     {
@@ -152,6 +161,10 @@ pub(crate) fn apply_key_action(
                     .insert(cap_id.clone(), DigestLoadStatus::Loading);
                 effects.push(MissionEffect::LoadCaptainDigest(cap_id));
             }
+            if state.view == MissionView::Overview {
+                state.overview.mark_loading();
+                effects.push(MissionEffect::LoadOverview);
+            }
         }
         MissionKeyAction::SwitchView(view) => {
             if state.view != view {
@@ -159,6 +172,10 @@ pub(crate) fn apply_key_action(
                 state.focus = MissionFocus::Sidebar;
                 state.narrow_pane = NarrowPane::List;
                 state.clamp_inbox_cursor();
+                if view == MissionView::Overview && state.overview.should_lazy_load() {
+                    state.overview.mark_loading();
+                    effects.push(MissionEffect::LoadOverview);
+                }
             }
         }
         MissionKeyAction::ToggleDigest => toggle_digest(state, effects),
@@ -313,6 +330,7 @@ pub(crate) fn focus_composer(state: &mut MissionState) {
                 }
             }
         }
+        MissionView::Overview => {}
     }
 }
 
@@ -332,6 +350,7 @@ pub(crate) fn open_selected_url(state: &mut MissionState, effects: &mut Vec<Miss
                 state.chat.as_ref().map(AttachState::thread_web_url)
             }
         }
+        MissionView::Overview => None,
     };
     if let Some(url) = url {
         state.status_toast = Some(format!("Opening {url}"));
@@ -360,6 +379,14 @@ fn apply_move(state: &mut MissionState, delta: isize, effects: &mut Vec<MissionE
                 let count = state.inbox_items().len();
                 if count > 0 {
                     state.inbox_cursor = step_cursor(state.inbox_cursor, delta, count);
+                }
+            }
+            MissionView::Overview => {
+                let steps = u16::try_from(delta.unsigned_abs()).unwrap_or(1);
+                if delta < 0 {
+                    state.overview.scroll_up(steps);
+                } else {
+                    state.overview.scroll_down(steps);
                 }
             }
         },
@@ -411,6 +438,14 @@ fn apply_page(state: &mut MissionState, up: bool, effects: &mut Vec<MissionEffec
                 state.digest.scroll_down(page);
             }
         }
+        MissionFocus::Sidebar if state.view == MissionView::Overview => {
+            let page = state.overview.last_viewport_height.saturating_sub(2).max(1);
+            if up {
+                state.overview.scroll_up(page);
+            } else {
+                state.overview.scroll_down(page);
+            }
+        }
         MissionFocus::Sidebar => apply_move(state, if up { -5 } else { 5 }, effects),
         MissionFocus::Composer | MissionFocus::Subagents | MissionFocus::Modal => {}
     }
@@ -426,6 +461,13 @@ fn apply_jump(state: &mut MissionState, top: bool, effects: &mut Vec<MissionEffe
             MissionView::Inbox => {
                 let count = state.inbox_items().len();
                 state.inbox_cursor = if top { 0 } else { count.saturating_sub(1) };
+            }
+            MissionView::Overview => {
+                if top {
+                    state.overview.scroll_top();
+                } else {
+                    state.overview.scroll_bottom();
+                }
             }
         },
         MissionFocus::Transcript => {
@@ -494,6 +536,7 @@ fn apply_select(state: &mut MissionState, effects: &mut Vec<MissionEffect>) {
                     state.narrow_pane = NarrowPane::Chat;
                 }
             }
+            MissionView::Overview => {}
         },
         MissionFocus::Subagents => {
             dispatch_chat_key(state, KeyAction::SubagentSelect, effects);

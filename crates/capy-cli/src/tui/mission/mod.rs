@@ -10,6 +10,7 @@ pub mod inbox;
 pub mod keymap;
 pub mod loader;
 pub mod modal;
+pub mod overview;
 pub mod runner;
 pub mod state;
 pub mod tree;
@@ -23,6 +24,7 @@ pub enum MissionView {
     #[default]
     Captains,
     Inbox,
+    Overview,
 }
 
 /// Parameters passed from the `capy tui` CLI subcommand.

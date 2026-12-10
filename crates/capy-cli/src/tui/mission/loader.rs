@@ -4,14 +4,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use capy_api::models::{
-    Captain, DeliveryMode, ListThreadsQuery, MessageFile, ModelSelection, SendMessageRequest,
-    Thread,
+    Captain, DeliveryMode, IssueStatusFilter, ListIssuesQuery, ListThreadsQuery, MessageFile,
+    ModelSelection, SendMessageRequest, Thread,
 };
 use capy_api::{ApiError, CapyClient, ForwardPageParams, PageParams, TranscriptPageParams};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::cmd::messages::{MAX_ULID_CURSOR, select_tail_cursor, upload_attachments};
+use crate::tui::mission::overview::UsageBalanceStatus;
 use crate::tui::mission::state::MissionAction;
 use crate::tui::stream_worker::{
     SubagentStreamUpdate, ThreadStreamUpdate, run_subagent_stream_loop, run_thread_stream_loop,
@@ -79,6 +80,55 @@ pub(crate) fn spawn_crew_loader(
                     captain_id,
                     error: err.to_string(),
                 });
+            }
+        }
+    });
+}
+
+/// Lazily loads View 3 (Project Overview) data: projects, org issue states, open issues,
+/// and optional org-wide usage balance (never failing the view on `403`).
+pub(crate) fn spawn_overview_loader(
+    client: CapyClient,
+    project_id: Option<String>,
+    tx: mpsc::UnboundedSender<MissionAction>,
+) {
+    tokio::spawn(async move {
+        let issues_query = ListIssuesQuery {
+            project_id: project_id.clone(),
+            status: Some(IssueStatusFilter::Open),
+            limit: Some(200),
+            ..ListIssuesQuery::default()
+        };
+        let (core_res, balance_res) = tokio::join!(
+            async {
+                tokio::try_join!(
+                    client.list_projects(),
+                    client.list_issue_states(),
+                    client.list_issues(&issues_query),
+                )
+            },
+            client.get_usage_balance(),
+        );
+
+        match core_res {
+            Ok((mut projects, issue_states, issue_page)) => {
+                if let Some(pid) = project_id.as_deref() {
+                    projects.retain(|p| p.id == pid);
+                }
+                let balance = match balance_res {
+                    Ok(b) => UsageBalanceStatus::Loaded(b),
+                    Err(ApiError::Forbidden { .. }) => UsageBalanceStatus::Forbidden,
+                    Err(err) => UsageBalanceStatus::Unavailable(err.to_string()),
+                };
+                let _ = tx.send(MissionAction::OverviewLoaded {
+                    projects,
+                    issue_states,
+                    open_issues: issue_page.items,
+                    balance,
+                });
+            }
+            Err(err) => {
+                let _ = tx.send(MissionAction::OverviewFailed(err.to_string()));
             }
         }
     });
