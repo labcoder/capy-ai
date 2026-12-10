@@ -9,15 +9,15 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::cmd::usage::format_balance_usd_label;
 use crate::output::enum_label;
 use crate::term::sanitize::sanitize_single_line;
 use crate::tui::mission::tree::CrewTree;
 use crate::tui::theme::Theme;
-use crate::tui::widgets::NARROW_BREAKPOINT;
 use crate::tui::widgets::header::truncate_chars;
+use crate::tui::widgets::{NARROW_BREAKPOINT, render_h_hairline, render_v_hairline};
 
 /// Loading lifecycle for View 3 Overview data.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -226,7 +226,7 @@ pub fn render_overview(
     let issue_groups = build_issue_groups(&overview.issue_states, &overview.open_issues);
     let narrow = area.width < NARROW_BREAKPOINT;
 
-    let balance_h = if area.height >= 10 { 3 } else { 2 };
+    let balance_h = if area.height >= 8 { 2 } else { 1 };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(balance_h), Constraint::Min(3)])
@@ -247,10 +247,15 @@ pub fn render_overview(
     } else {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(44), Constraint::Percentage(56)])
+            .constraints([
+                Constraint::Percentage(44),
+                Constraint::Length(1),
+                Constraint::Min(20),
+            ])
             .split(rows[1]);
+        render_v_hairline(frame, cols[1], theme);
         render_projects_pane(frame, cols[0], overview, &project_rows, theme);
-        render_issues_pane(frame, cols[1], overview, &issue_groups, focused, theme)
+        render_issues_pane(frame, cols[2], overview, &issue_groups, focused, theme)
     }
 }
 
@@ -292,19 +297,12 @@ fn render_balance_banner(
         }
     }
 
-    if area.height >= 3 {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(theme.border(false))
-            .title(Span::styled(" Snapshot Overview ", theme.accent_style()));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        if inner.width > 0 && inner.height > 0 {
-            frame.render_widget(Paragraph::new(Line::from(spans)), inner);
-        }
-    } else {
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    if area.height >= 2 {
+        render_h_hairline(frame, Rect::new(area.x, area.y + 1, area.width, 1), theme);
     }
 }
 
@@ -315,17 +313,28 @@ fn render_projects_pane(
     rows: &[ProjectOverviewRow],
     theme: Theme,
 ) {
-    let title = format!(" Active Projects ({}) ", rows.len());
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border(false))
-        .title(Span::styled(
-            title,
-            theme.text().add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
+    let pad_x = u16::from(area.width >= 16);
+    let padded = Rect::new(
+        area.x.saturating_add(pad_x),
+        area.y,
+        area.width.saturating_sub(pad_x.saturating_mul(2)),
+        area.height,
+    );
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(padded);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!("Active Projects ({})", rows.len()),
+            theme.subtle_text().add_modifier(Modifier::BOLD),
+        ))),
+        chunks[0],
+    );
+    let inner = chunks[1];
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -342,17 +351,33 @@ fn render_issues_pane(
     focused: bool,
     theme: Theme,
 ) -> (u16, u16) {
-    let title = format!(" Open Issues by State ({}) ", overview.open_issues.len());
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border(focused))
-        .title(Span::styled(
-            title,
-            theme.accent_style().add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    if area.width < 4 || area.height < 2 {
+        return (0, 0);
+    }
+    let pad_x = u16::from(area.width >= 16);
+    let padded = Rect::new(
+        area.x.saturating_add(pad_x),
+        area.y,
+        area.width.saturating_sub(pad_x.saturating_mul(2)),
+        area.height,
+    );
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(padded);
+    let title_style = if focused {
+        theme.accent_style().add_modifier(Modifier::BOLD)
+    } else {
+        theme.subtle_text().add_modifier(Modifier::BOLD)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!("Open Issues by State ({})", overview.open_issues.len()),
+            title_style,
+        ))),
+        chunks[0],
+    );
+    let inner = chunks[1];
     if inner.width == 0 || inner.height == 0 {
         return (0, 0);
     }
@@ -371,19 +396,16 @@ fn render_narrow_body(
     overview: &OverviewState,
     rows: &[ProjectOverviewRow],
     groups: &[IssueStateGroup],
-    focused: bool,
+    _focused: bool,
     theme: Theme,
 ) -> (u16, u16) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border(focused))
-        .title(Span::styled(
-            " Projects & Open Issues ",
-            theme.accent_style().add_modifier(Modifier::BOLD),
-        ));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let pad_x = u16::from(area.width >= 16);
+    let inner = Rect::new(
+        area.x.saturating_add(pad_x),
+        area.y,
+        area.width.saturating_sub(pad_x.saturating_mul(2)),
+        area.height,
+    );
     if inner.width == 0 || inner.height == 0 {
         return (0, 0);
     }

@@ -1323,3 +1323,107 @@ fn overview_view_lazy_loads_handles_403_balance_and_renders_wide_and_narrow() {
     assert!(narrow.contains("REXC"), "narrow:\n{narrow}");
     assert!(narrow.contains("OSC-1608"), "narrow:\n{narrow}");
 }
+
+#[test]
+fn mission_density_toggle_borderless_split_and_inbox_backslash_newline() {
+    use capy_ai::config::UiDensity;
+
+    let falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        0,
+        0,
+    );
+    let eagle = sample_captain("jam_cap_eagle", "Eagle", ThreadStatus::Idle, false, 0, 0);
+    let ask_thread = sample_thread(
+        "jam_ask_nl",
+        "Reply test",
+        ThreadStatus::Waiting,
+        None,
+        Some(conv_ask("ask_nl", "Write two lines")),
+    );
+
+    let mut state = MissionState::new(MissionView::Captains, None, true);
+    assert_eq!(state.density, UiDensity::Comfortable);
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon, eagle],
+            threads: vec![ask_thread],
+        },
+    );
+    let mut fx = Vec::new();
+    state.activate_thread("jam_cap_falcon", &mut fx);
+
+    // Wide split renders borderless panes separated by a single hairline (no touching boxes).
+    let (wide_comf, _) = render_text(&mut state, 120, 28);
+    assert!(
+        !wide_comf.contains("╮╭"),
+        "must not render double touching boxes:\n{wide_comf}"
+    );
+    assert!(
+        wide_comf.contains('│'),
+        "must render vertical hairline divider:\n{wide_comf}"
+    );
+
+    // Toggle density via Mission Command Palette -> updates MissionState & active chat.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char(':'), KeyModifiers::NONE)),
+    );
+    for ch in "density".chars() {
+        let _ = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.density, UiDensity::Compact);
+    assert_eq!(state.chat.as_ref().unwrap().density, UiDensity::Compact);
+
+    // Switch to Inbox (2), focus inline reply (i), test backslash + Enter multiline continuation.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('2'), KeyModifiers::NONE)),
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.focus, MissionFocus::Composer);
+    for ch in r"line1\".chars() {
+        let _ = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let nl_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(
+        nl_fx.is_empty(),
+        "backslash+Enter in Inbox reply must not submit"
+    );
+    assert_eq!(state.inbox_composer.lines(), &["line1", ""]);
+
+    for ch in "line2".chars() {
+        let _ = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let send_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(send_fx.iter().any(|e| matches!(
+        e,
+        MissionEffect::SendInboxReply { text, .. } if text == "line1\nline2"
+    )));
+}

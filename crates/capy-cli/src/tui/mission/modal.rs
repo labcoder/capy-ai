@@ -31,6 +31,7 @@ pub enum MissionPaletteCommand {
     CycleDelivery,
     OpenModelPicker,
     ToggleToolCalls,
+    ToggleDensity,
     CycleImageMode,
     ToggleMouseCapture,
     OpenExternalUrl,
@@ -51,6 +52,7 @@ impl MissionPaletteCommand {
         Self::CycleDelivery,
         Self::OpenModelPicker,
         Self::ToggleToolCalls,
+        Self::ToggleDensity,
         Self::CycleImageMode,
         Self::ToggleMouseCapture,
         Self::OpenExternalUrl,
@@ -71,6 +73,7 @@ impl MissionPaletteCommand {
             Self::CycleDelivery => "Cycle delivery mode (steer / interrupt / queue)",
             Self::OpenModelPicker => "Switch model",
             Self::ToggleToolCalls => "Toggle expanded tool-call details",
+            Self::ToggleDensity => "Toggle density (comfortable / compact)",
             Self::CycleImageMode => "Cycle inline image mode (auto / halfblocks / off)",
             Self::ToggleMouseCapture => "Toggle mouse capture (native copy)",
             Self::OpenExternalUrl => "Open thread in capy.ai",
@@ -96,7 +99,7 @@ impl MissionPaletteCommand {
             Self::ToggleMouseCapture => "Alt+X",
             Self::OpenExternalUrl => "o",
             Self::RefreshSnapshot => "r",
-            Self::InterruptRun => "",
+            Self::ToggleDensity | Self::InterruptRun => "",
             Self::ShowHelp => "?",
             Self::Quit => "q",
         }
@@ -224,6 +227,7 @@ fn execute_palette_command(
         MissionPaletteCommand::ToggleToolCalls => {
             dispatch_chat_key(state, KeyAction::ToggleToolCalls, effects);
         }
+        MissionPaletteCommand::ToggleDensity => state.toggle_density(),
         MissionPaletteCommand::CycleImageMode => state.cycle_image_mode(),
         MissionPaletteCommand::ToggleMouseCapture => {
             apply_key_action(state, MissionKeyAction::ToggleMouseCapture, effects);

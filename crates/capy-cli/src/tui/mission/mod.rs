@@ -38,4 +38,5 @@ pub struct MissionParams {
     pub reduced_motion: bool,
     pub no_mouse: bool,
     pub images: crate::tui::images::ImageMode,
+    pub compact: bool,
 }

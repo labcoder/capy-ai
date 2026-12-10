@@ -35,9 +35,9 @@ pub fn render(
 
 pub(crate) fn modal_rect(area: Rect, modal: &ModalKind) -> Rect {
     let (target_w, target_h) = match modal {
-        ModalKind::CommandPalette { .. } => (64, 17),
+        ModalKind::CommandPalette { .. } => (64, 18),
         ModalKind::ModelPicker { .. } => (56, 13),
-        ModalKind::Help => (66, 20),
+        ModalKind::Help => (66, 21),
     };
     let width = target_w
         .min(area.width.saturating_sub(4))
@@ -197,7 +197,7 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
         ("  q / Ctrl+C", "Exit cleanly"),
         ("Composer", ""),
         ("  Enter", "Send message (or confirm paste chip)"),
-        ("  Shift+Enter / Alt+Enter / Ctrl+J", "Insert newline"),
+        ("  Ctrl+J / \\ + Enter / Shift+Enter", "Insert newline"),
         ("  Alt+D / F2", "Cycle delivery (steer/interrupt/queue)"),
         ("  Alt+M / F3", "Open model picker"),
         ("  Alt+X", "Toggle mouse capture (native copy)"),

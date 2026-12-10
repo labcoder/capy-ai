@@ -70,7 +70,12 @@ pub async fn run_mission(params: MissionParams, out: OutputConfig) -> Result<Exi
         ));
     }
 
-    let (client, _) = load_authenticated_client()?;
+    let (client, cfg) = load_authenticated_client()?;
+    let density = if params.compact {
+        crate::config::UiDensity::Compact
+    } else {
+        cfg.ui.density
+    };
     let resolved_project = resolve_project_for_read(&client, params.project.as_deref()).await?;
     let project_id = resolved_project.as_ref().map(|p| p.id.clone());
     let project_label = resolved_project
@@ -124,7 +129,8 @@ pub async fn run_mission(params: MissionParams, out: OutputConfig) -> Result<Exi
     let mut status_tracker = StatusTracker::new(OwnershipMode::Dashboard, osc_policy);
     let image_config = ImageConfig::from_caps(out.caps, osc_policy);
     let mut state = MissionState::new(params.view, project_label, !params.no_mouse)
-        .with_image_settings(params.images, image_config);
+        .with_image_settings(params.images, image_config)
+        .with_density(density);
     if let Ok(size) = terminal.size() {
         state.viewport_width = size.width;
     }

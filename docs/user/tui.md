@@ -31,6 +31,7 @@ capy tui [OPTIONS]
 | `--reduced-motion` | Disable `tachyonfx` transitions and breathing rail (also honors `CAPY_REDUCED_MOTION=1`) |
 | `--no-mouse` | Release SGR mouse capture on startup for native text selection |
 | `--images <auto|kitty|halfblocks|off>` | Inline image preview mode (also honors `CAPY_IMAGES`; `--no-osc` forces `halfblocks`/`off`) |
+| `--compact` | Use compact spacing and full-width transcript layout (overrides `[ui] density`) |
 | `--no-osc` | Suppress OSC 7501 status, OSC 7577 resume, OSC 8 hyperlinks, and Kitty graphics |
 | `--no-color` | Monochrome chrome (also honors `NO_COLOR=1` and `CLICOLOR=0`) |
 | `--api-url <URL>` | Override API base URL (takes precedence over `CAPY_API_BASE_URL` and config) |
@@ -102,7 +103,7 @@ capy tui [OPTIONS]
 ## Launch: `capy attach <THREAD_ID>`
 
 ```sh
-capy attach <THREAD_ID> [--subagents] [--images <auto|kitty|halfblocks|off>] [--reduced-motion] [--no-mouse] [--no-osc] [--no-color]
+capy attach <THREAD_ID> [--subagents] [--compact] [--images <auto|kitty|halfblocks|off>] [--reduced-motion] [--no-mouse] [--no-osc] [--no-color]
 ```
 
 Opens a focused single-thread pane with full OSC 7501 root + bounded child
@@ -145,11 +146,25 @@ or Inbox inline reply), printable keys (`1`, `2`, `3`, `d`, `s`, `r`, `j`, `k`, 
 | Key | Fallback | Action |
 | --- | --- | --- |
 | `Enter` | `Enter` | Send message (or confirm a pending paste attachment chip) |
-| `Shift+Enter` | `Alt+Enter` / `Ctrl+J` | Insert newline |
+| `Ctrl+J` | `\ + Enter` / `Shift+Enter` / `Alt+Enter` | Insert newline (trailing `\` + `Enter` strips `\` and adds a newline in any terminal) |
 | `Alt+D` | `F2` | Cycle delivery mode (`steer` → `interrupt` → `queue`) |
 | `Alt+M` | `F3` | Open Model Picker (filter known models or type a custom model ID) |
 | `Alt+X` | `--no-mouse` | Toggle mouse capture |
 | `Esc` | `Esc` | Cancel pending attachment chip (pasting raw path text), or leave Composer |
+
+## Density & visual layout
+
+Both `capy tui` and `capy attach` use borderless structural chrome separated by
+subtle hairlines, Capy-web rounded bubbles for user turns, unboxed flush-left
+prose for Capy turns, collapsible tool-call pills (`▸`/`▾`), and
+syntax-highlighted fenced code cards.
+
+- **`comfortable` *(default)*:** generous breathing room, padded sidebar/chat
+  margins, and a ~96-column readable prose measure on wide terminals.
+- **`compact`:** tighter 1-row spacing and full-width utilization. Pass
+  `--compact`, persist `[ui] density = "compact"` via
+  `capy config set ui.density compact`, or switch live from the Command
+  Palette (`Ctrl+P` / `:` → **Toggle density (comfortable / compact)**).
 
 ## Delivery modes
 

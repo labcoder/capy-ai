@@ -16,7 +16,7 @@ use crate::tui::mission::state::{
     MissionEffect, MissionState, NarrowPane, forward_attach, map_attach_effects,
 };
 use crate::tui::mission::tree::TreeRow;
-use crate::tui::state::{AttachAction, AttachState};
+use crate::tui::state::{AttachAction, AttachState, try_backslash_newline};
 
 pub(crate) fn apply_paste(state: &mut MissionState, raw: String) {
     if raw.is_empty() {
@@ -218,7 +218,9 @@ pub(crate) fn apply_key_action(
         }
         MissionKeyAction::ComposerSubmit => {
             if state.view == MissionView::Inbox {
-                submit_inbox_reply(state, effects);
+                if !try_backslash_newline(&mut state.inbox_composer) {
+                    submit_inbox_reply(state, effects);
+                }
             } else {
                 dispatch_chat_key(state, KeyAction::ComposerSubmit, effects);
             }

@@ -4,11 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capy_api::models::{Captain, Thread, ThreadStatus};
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 
+use crate::config::UiDensity;
 use crate::term::sanitize::sanitize_single_line;
 use crate::tui::state::short_id;
 use crate::tui::theme::Theme;
@@ -460,26 +461,47 @@ pub fn captain_as_thread(cap: &Captain) -> Thread {
     }
 }
 
-/// Renders the Captains & indented Crew Tree rail into `area`.
+/// Renders the borderless Captains & indented Crew Tree rail into `area`.
 pub fn render_tree(
     frame: &mut Frame<'_>,
     area: Rect,
     tree: &CrewTree,
     active_thread_id: Option<&str>,
     focused: bool,
+    density: UiDensity,
     theme: Theme,
 ) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border(focused))
-        .title(Span::styled(
-            format!(" Captains & Crew ({}) ", tree.captains.len()),
-            theme.border(focused),
-        ));
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
 
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let pad_x = u16::from(area.width >= 16);
+    let padded = Rect::new(
+        area.x.saturating_add(pad_x),
+        area.y,
+        area.width.saturating_sub(pad_x.saturating_mul(2)),
+        area.height,
+    );
+    let header_gap = u16::from(density == UiDensity::Comfortable && padded.height >= 8);
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1 + header_gap), Constraint::Min(1)])
+        .split(padded);
+
+    let title_style = if focused {
+        theme.accent_style().add_modifier(Modifier::BOLD)
+    } else {
+        theme.subtle_text().add_modifier(Modifier::BOLD)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!("Captains & Crew ({})", tree.captains.len()),
+            title_style,
+        ))),
+        Rect::new(chunks[0].x, chunks[0].y, chunks[0].width, 1),
+    );
+
+    let inner = chunks[1];
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -497,26 +519,38 @@ pub fn render_tree(
     }
 
     let max_cols = usize::from(inner.width);
-    let lines: Vec<Line<'static>> = rows
-        .iter()
-        .enumerate()
-        .map(|(idx, row)| {
-            let selected = idx == tree.cursor;
-            let active = row.thread_id().is_some() && row.thread_id() == active_thread_id;
-            let line = format_tree_row(row, active, max_cols, theme);
-            if selected && focused {
-                line.style(theme.selected_row())
-            } else if selected {
-                line.style(theme.text().add_modifier(Modifier::BOLD))
-            } else {
-                line
-            }
-        })
-        .collect();
+    let group_gaps = density == UiDensity::Comfortable && inner.height >= 8;
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows.len() + 4);
+    let mut cursor_line_idx = 0usize;
+
+    for (idx, row) in rows.iter().enumerate() {
+        if group_gaps
+            && idx > 0
+            && matches!(
+                row,
+                TreeRow::Captain { .. } | TreeRow::StandaloneHeader { .. }
+            )
+        {
+            lines.push(Line::default());
+        }
+        if idx == tree.cursor {
+            cursor_line_idx = lines.len();
+        }
+        let selected = idx == tree.cursor;
+        let active = row.thread_id().is_some() && row.thread_id() == active_thread_id;
+        let line = format_tree_row(row, active, max_cols, theme);
+        lines.push(if selected && focused {
+            line.style(theme.selected_row())
+        } else if selected {
+            line.style(theme.text().add_modifier(Modifier::BOLD))
+        } else {
+            line
+        });
+    }
 
     let visible_height = usize::from(inner.height);
-    let scroll_top = if tree.cursor >= visible_height {
-        tree.cursor + 1 - visible_height
+    let scroll_top = if cursor_line_idx >= visible_height {
+        cursor_line_idx + 1 - visible_height
     } else {
         0
     };

@@ -46,6 +46,7 @@ struct RuntimeContext<'a> {
 }
 
 /// Runs the interactive `capy attach <THREAD_ID>` live TUI pane.
+#[allow(clippy::too_many_lines)]
 pub async fn run_attach(params: AttachParams, out: OutputConfig) -> Result<ExitCode, CliError> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return Err(CliError::Usage(
@@ -58,7 +59,12 @@ pub async fn run_attach(params: AttachParams, out: OutputConfig) -> Result<ExitC
         ));
     }
 
-    let (client, _) = load_authenticated_client()?;
+    let (client, cfg) = load_authenticated_client()?;
+    let density = if params.compact {
+        crate::config::UiDensity::Compact
+    } else {
+        cfg.ui.density
+    };
 
     // Validate thread existence and seed initial transcript/subagents before entering raw mode
     // so 401/404 errors exit cleanly with their contract exit codes and no screen flash.
@@ -102,7 +108,8 @@ pub async fn run_attach(params: AttachParams, out: OutputConfig) -> Result<ExitC
     let mut status_tracker = StatusTracker::new(OwnershipMode::Attach, osc_policy);
     let image_config = ImageConfig::from_caps(out.caps, osc_policy);
     let mut state = AttachState::new(&canonical_id, params.subagents, !params.no_mouse)
-        .with_image_settings(params.images, image_config);
+        .with_image_settings(params.images, image_config)
+        .with_density(density);
 
     let init_effects = reduce(
         &mut state,

@@ -1,4 +1,4 @@
-//! Multiline `ratatui-textarea` composer with delivery pill, model badge, and attach chips.
+//! Rounded-pill multiline `ratatui-textarea` composer with delivery badge, model, and attach chips.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -11,6 +11,7 @@ use crate::tui::keymap::Focus;
 use crate::tui::state::{AttachChipStatus, AttachState, delivery_label};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::NARROW_BREAKPOINT;
+use crate::tui::widgets::transcript::chat_content_rect;
 
 pub fn render(
     frame: &mut Frame<'_>,
@@ -37,19 +38,25 @@ pub(crate) fn render_with_focus(
     reduced_motion: bool,
     focused: bool,
 ) {
+    let aligned = chat_content_rect(area, state.density);
+    if aligned.width < 6 || aligned.height < 3 {
+        return;
+    }
+
     let (chip_area, box_area) = if state.pending_chips.is_empty() {
-        (None, area)
+        (None, aligned)
     } else {
         let split = Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Length(1), Constraint::Min(3)])
-            .split(area);
+            .split(aligned);
         (Some(split[0]), split[1])
     };
 
     if let Some(c_area) = chip_area {
         render_chips(frame, c_area, state, theme, reduced_motion);
     }
+
     let delivery = delivery_label(&state.delivery);
     let model_suffix = state
         .active_model_label()
@@ -65,28 +72,47 @@ pub(crate) fn render_with_focus(
     let title = if box_area.width < NARROW_BREAKPOINT {
         format!(" [{delivery}]{sending_suffix} ")
     } else {
-        format!(" Composer · [{delivery}]{model_suffix}{sending_suffix} ")
+        format!(" [{delivery}]{model_suffix}{sending_suffix} ")
     };
 
+    let border_style = theme.border(focused);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border(focused))
-        .title(Span::styled(title, theme.border(focused)));
+        .border_style(border_style)
+        .title(Span::styled(
+            title,
+            if focused {
+                theme.accent_style()
+            } else {
+                theme.dim()
+            },
+        ));
 
-    let inner = block.inner(box_area);
+    let raw_inner = block.inner(box_area);
     frame.render_widget(block, box_area);
 
-    if inner.width == 0 || inner.height == 0 {
+    if raw_inner.width == 0 || raw_inner.height == 0 {
         return;
     }
 
+    let inner = if raw_inner.width >= 10 {
+        Rect::new(
+            raw_inner.x.saturating_add(1),
+            raw_inner.y,
+            raw_inner.width.saturating_sub(2),
+            raw_inner.height,
+        )
+    } else {
+        raw_inner
+    };
+
     let is_empty = state.composer.lines().len() == 1 && state.composer.lines()[0].is_empty();
     if is_empty && !focused {
-        let placeholder = if inner.width < 54 {
+        let placeholder = if inner.width < 46 {
             "Press i to message Capy…"
         } else {
-            "Press i or Tab to message Capy… (Enter send · Shift+Enter newline)"
+            "Press i or Tab to message Capy… (Enter send · ^J or \\+Enter newline)"
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(placeholder, theme.dim()))),

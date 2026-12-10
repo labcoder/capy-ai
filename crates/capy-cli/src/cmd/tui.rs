@@ -16,6 +16,7 @@ pub struct TuiCmdParams {
     pub reduced_motion: bool,
     pub no_mouse: bool,
     pub images: Option<ImageModeArg>,
+    pub compact: bool,
 }
 
 /// Runs `capy tui` Mission Control.
@@ -34,6 +35,7 @@ pub async fn run(params: TuiCmdParams, out: OutputConfig) -> Result<ExitCode, Cl
             reduced_motion: params.reduced_motion,
             no_mouse: params.no_mouse,
             images: ImageMode::resolve(params.images.map(ImageModeArg::to_tui)),
+            compact: params.compact,
         },
         out,
     )

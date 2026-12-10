@@ -17,9 +17,9 @@ use crate::tui::mission::keymap::MissionFocus;
 use crate::tui::mission::tree::CrewTree;
 use crate::tui::state::{AskReplyState, delivery_label, short_id};
 use crate::tui::theme::Theme;
-use crate::tui::widgets::NARROW_BREAKPOINT;
 use crate::tui::widgets::header::truncate_chars;
 use crate::tui::widgets::transcript::{describe_ask_opt, extract_line_links};
+use crate::tui::widgets::{NARROW_BREAKPOINT, render_h_hairline, render_v_hairline};
 
 /// One visible thread waiting on the user in View 2 (Needs-You Inbox).
 #[derive(Debug, Clone, PartialEq)]
@@ -101,18 +101,28 @@ pub fn render_inbox(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>)
         let list_w = (area.width * 42 / 100).clamp(28, 46);
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(list_w), Constraint::Min(30)])
+            .constraints([
+                Constraint::Length(list_w),
+                Constraint::Length(1),
+                Constraint::Min(30),
+            ])
             .split(area);
-        (cols[0], cols[1])
+        render_v_hairline(frame, cols[1], ctx.theme);
+        (cols[0], cols[2])
     } else {
         let list_h = (area.height * 42 / 100)
             .clamp(4, 10)
-            .min(area.height.saturating_sub(4).max(3));
+            .min(area.height.saturating_sub(5).max(3));
         let rows = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(list_h), Constraint::Min(4)])
+            .constraints([
+                Constraint::Length(list_h),
+                Constraint::Length(1),
+                Constraint::Min(4),
+            ])
             .split(area);
-        (rows[0], rows[1])
+        render_h_hairline(frame, rows[1], ctx.theme);
+        (rows[0], rows[2])
     };
 
     render_queue_list(frame, list_area, ctx);
@@ -125,19 +135,38 @@ pub fn render_inbox(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>)
     links
 }
 
+#[allow(clippy::too_many_lines)]
 fn render_queue_list(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>) {
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
     let focused = ctx.focus == MissionFocus::Sidebar;
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(ctx.theme.border(focused))
-        .title(Span::styled(
-            format!(" Needs-You Inbox ({}) ", ctx.items.len()),
-            ctx.theme.border(focused),
-        ));
+    let pad_x = u16::from(area.width >= 16);
+    let padded = Rect::new(
+        area.x.saturating_add(pad_x),
+        area.y,
+        area.width.saturating_sub(pad_x.saturating_mul(2)),
+        area.height,
+    );
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(padded);
 
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let title_style = if focused {
+        ctx.theme.accent_style().add_modifier(Modifier::BOLD)
+    } else {
+        ctx.theme.subtle_text().add_modifier(Modifier::BOLD)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!("Needs-You Inbox ({})", ctx.items.len()),
+            title_style,
+        ))),
+        chunks[0],
+    );
+
+    let inner = chunks[1];
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -226,22 +255,30 @@ fn render_queue_list(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>
 }
 
 fn render_empty_detail(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border(false))
-        .title(Span::styled(" Details ", theme.dim()));
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-    if inner.width > 0 && inner.height > 0 {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
+    let pad_x = u16::from(area.width >= 16);
+    let inner = Rect::new(
+        area.x.saturating_add(pad_x),
+        area.y,
+        area.width.saturating_sub(pad_x.saturating_mul(2)),
+        area.height,
+    );
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled(
+                "Details",
+                theme.subtle_text().add_modifier(Modifier::BOLD),
+            )),
+            Line::default(),
+            Line::from(Span::styled(
                 "Press 1 to browse Captains & Crew or r to refresh.",
                 theme.dim(),
-            ))),
-            inner,
-        );
-    }
+            )),
+        ]),
+        inner,
+    );
 }
 
 #[allow(clippy::too_many_lines)]
@@ -275,17 +312,30 @@ fn render_item_detail(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| short_id(&item.thread.id));
 
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(if item.refreshing_after_reply {
-            ctx.theme.accent_style()
-        } else {
-            badge_style
-        })
-        .title(Span::styled(format!(" {badge} "), badge_style));
-    let inner = block.inner(info_area);
-    frame.render_widget(block, info_area);
+    let pad_x = u16::from(info_area.width >= 16);
+    let padded_info = Rect::new(
+        info_area.x.saturating_add(pad_x),
+        info_area.y,
+        info_area.width.saturating_sub(pad_x.saturating_mul(2)),
+        info_area.height,
+    );
+    let info_chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(padded_info);
+    let badge_accent = if item.refreshing_after_reply {
+        ctx.theme.accent_style()
+    } else {
+        badge_style
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("▎ ", badge_accent),
+            Span::styled(badge, badge_style.add_modifier(Modifier::BOLD)),
+        ])),
+        info_chunks[0],
+    );
+    let inner = info_chunks[1];
 
     if inner.width > 0 && inner.height > 0 {
         let mut detail_rows = Vec::new();
