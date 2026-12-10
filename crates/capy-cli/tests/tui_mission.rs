@@ -1,0 +1,1018 @@
+//! Offline, deterministic contract tests for `capy tui` Mission Control.
+
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use capy_ai::term::osc7501::{OwnershipMode, StatusId, StatusRecord, StatusState, StatusTracker};
+use capy_ai::term::osc7577::{encode_clear, encode_resume};
+use capy_ai::term::{ColorSupport, OscPolicy};
+use capy_ai::tui::mission::keymap::{MissionFocus, MissionKeyAction, map_mission_key};
+use capy_ai::tui::mission::state::{
+    MissionAction, MissionEffect, MissionState, NarrowPane, reduce,
+};
+use capy_ai::tui::mission::tree::{TreeRow, captain_badges};
+use capy_ai::tui::mission::{MissionView, view};
+use capy_ai::tui::motion::MotionController;
+use capy_ai::tui::osc_sync::build_tui_resume_command;
+use capy_ai::tui::theme::Theme;
+use capy_api::models::{
+    Captain, CaptainAvatar, CaptainAvatarKind, CaptainDigest, CaptainDigestPath, DeliveryMode,
+    Message, MessageSource, Thread, ThreadAsk, ThreadAskKind, ThreadCaptain, ThreadStatus,
+    ThreadUsage,
+};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+
+fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+    KeyEvent {
+        code,
+        modifiers,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::empty(),
+    }
+}
+
+fn sample_avatar() -> CaptainAvatar {
+    CaptainAvatar {
+        kind: CaptainAvatarKind::Preset,
+        value: "falcon".to_owned(),
+        background: "#112233".to_owned(),
+        image: None,
+        library: None,
+    }
+}
+
+fn conv_ask(key: &str, text: &str) -> ThreadAsk {
+    ThreadAsk {
+        key: key.to_owned(),
+        kind: ThreadAskKind::Conversation,
+        request_kind: None,
+        text: Some(text.to_owned()),
+        cause_key: None,
+    }
+}
+
+fn sample_usage(credits: f64) -> ThreadUsage {
+    ThreadUsage {
+        llm_credits: credits,
+        vm_credits: 0.0,
+        image_credits: 0.0,
+        total_credits: credits,
+    }
+}
+
+fn sample_captain(
+    id: &str,
+    name: &str,
+    status: ThreadStatus,
+    needs_you: bool,
+    crew_needs_you: i64,
+    crew_count: i64,
+) -> Captain {
+    Captain {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        avatar: sample_avatar(),
+        description: Some("Leads the crew".to_owned()),
+        project_id: Some("proj_rexc".to_owned()),
+        author_id: None,
+        previous_author_id: None,
+        title: Some(name.to_owned()),
+        title_custom: false,
+        status,
+        archived: false,
+        last_model_id: Some("google/gemini-4-neon".to_owned()),
+        model_default: None,
+        queued_at: None,
+        linear_issue: None,
+        pull_request_author: None,
+        usage: sample_usage(1.25),
+        created_at: "2026-12-10T00:00:00Z".to_owned(),
+        updated_at: "2026-12-10T00:05:00Z".to_owned(),
+        last_activity_at: None,
+        has_unreads: false,
+        mention_count: 0,
+        owed: false,
+        needs_you,
+        ask: needs_you.then(|| ThreadAsk {
+            key: "ask_cap".to_owned(),
+            kind: ThreadAskKind::Conversation,
+            request_kind: None,
+            text: Some("Approve stack?".to_owned()),
+            cause_key: None,
+        }),
+        crew_needs_you,
+        participated: true,
+        crew_mention_count: 0,
+        captain: None,
+        crew_count: Some(crew_count),
+        member: true,
+        subscribed: true,
+        personal: false,
+        visibility: None,
+    }
+}
+
+fn sample_thread(
+    id: &str,
+    title: &str,
+    status: ThreadStatus,
+    captain: Option<(&str, &str)>,
+    ask: Option<ThreadAsk>,
+) -> Thread {
+    let needs_you = ask.is_some();
+    Thread {
+        id: id.to_owned(),
+        project_id: Some("proj_rexc".to_owned()),
+        author_id: None,
+        previous_author_id: None,
+        title: Some(title.to_owned()),
+        title_custom: false,
+        status,
+        archived: false,
+        last_model_id: Some("anthropic/claude-sonnet-4-6".to_owned()),
+        model_default: None,
+        queued_at: None,
+        linear_issue: None,
+        pull_request_author: None,
+        usage: sample_usage(2.5),
+        created_at: "2026-12-10T00:00:00Z".to_owned(),
+        updated_at: "2026-12-10T00:06:00Z".to_owned(),
+        last_activity_at: None,
+        has_unreads: false,
+        mention_count: 0,
+        owed: false,
+        needs_you,
+        ask,
+        crew_needs_you: 0,
+        participated: true,
+        crew_mention_count: 0,
+        captain: captain.map(|(cid, cname)| ThreadCaptain {
+            jam_id: cid.to_owned(),
+            name: cname.to_owned(),
+            avatar: sample_avatar(),
+        }),
+        crew_count: None,
+        member: true,
+        subscribed: true,
+        personal: false,
+        visibility: None,
+    }
+}
+
+fn sample_message(id: &str, source: MessageSource, text: &str) -> Message {
+    Message {
+        id: id.to_owned(),
+        source,
+        tool: None,
+        feedback_request: None,
+        calls: Vec::new(),
+        text: text.to_owned(),
+        author_name: None,
+        sender: None,
+        client_key: None,
+        edit_of: None,
+        model: None,
+        model_default: None,
+        call_id: None,
+        attachments: Vec::new(),
+        references: Vec::new(),
+        created_at: "2026-12-10T00:01:00Z".to_owned(),
+    }
+}
+
+fn render_text(
+    state: &mut MissionState,
+    width: u16,
+    height: u16,
+) -> (String, view::MissionFrameRegions) {
+    state.viewport_width = width;
+    let backend = TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("test terminal");
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut regions = view::MissionFrameRegions::default();
+    terminal
+        .draw(|frame| {
+            regions = view::render(frame, state, theme, &motion);
+        })
+        .expect("render");
+    (buffer_to_string(terminal.backend().buffer()), regions)
+}
+
+fn buffer_to_string(buf: &Buffer) -> String {
+    let area = buf.area;
+    let mut out = String::new();
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            if let Some(cell) = buf.cell((x, y)) {
+                out.push_str(cell.symbol());
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn crew_tree_badge_math_never_double_counts_crew_needs_you() {
+    let falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        1,
+        2,
+    );
+    let crew_ask = ThreadAsk {
+        key: "ask_1".to_owned(),
+        kind: ThreadAskKind::Conversation,
+        request_kind: None,
+        text: Some("Ready to ship?".to_owned()),
+        cause_key: None,
+    };
+    let crew_1 = sample_thread(
+        "jam_crew_1",
+        "Implement Mission Control",
+        ThreadStatus::Waiting,
+        Some(("jam_cap_falcon", "Falcon")),
+        Some(crew_ask),
+    );
+    let crew_2 = sample_thread(
+        "jam_crew_2",
+        "Audit release pipeline",
+        ThreadStatus::Idle,
+        Some(("jam_cap_falcon", "Falcon")),
+        None,
+    );
+
+    // Unloaded crew: server crew_needs_you=1 + discovered crew_1(needs_you=true) => 1 (NEVER 2).
+    let unloaded = captain_badges(&falcon, &[crew_1.clone(), crew_2.clone()], false);
+    assert_eq!(unloaded.crew_needs_you, 1);
+    assert_eq!(unloaded.total_attention, 1);
+    assert_eq!(unloaded.crew_count, 2);
+
+    // Loaded crew with Captain self needs_you=true: self(1) + crew(1) == 2 (never 3).
+    let falcon_self_blocked = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Waiting,
+        true,
+        1,
+        2,
+    );
+    let loaded = captain_badges(&falcon_self_blocked, &[crew_1, crew_2], true);
+    assert_eq!(loaded.crew_needs_you, 1);
+    assert_eq!(loaded.total_attention, 2);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn crew_tree_expand_collapse_renders_branches_and_deduplicates_captains() {
+    let falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        1,
+        2,
+    );
+    let crew_1 = sample_thread(
+        "jam_crew_1",
+        "Implement Mission Control",
+        ThreadStatus::Waiting,
+        Some(("jam_cap_falcon", "Falcon")),
+        Some(conv_ask("ask_1", "Ready to ship?")),
+    );
+    let crew_2 = sample_thread(
+        "jam_crew_2",
+        "Audit release",
+        ThreadStatus::Idle,
+        Some(("jam_cap_falcon", "Falcon")),
+        None,
+    );
+    let standalone = sample_thread(
+        "jam_solo_1",
+        "Standalone task",
+        ThreadStatus::Working,
+        None,
+        None,
+    );
+    let falcon_dup = sample_thread(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        None,
+        None,
+    );
+
+    let mut state = MissionState::new(
+        MissionView::Captains,
+        Some("REXC · Rex Capy".to_owned()),
+        true,
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon],
+            threads: vec![falcon_dup, crew_1.clone(), crew_2.clone(), standalone],
+        },
+    );
+
+    // Deduplication: Falcon is not duplicated into Standalone Threads.
+    assert_eq!(state.tree.standalone.len(), 1);
+    assert_eq!(state.summary().needs_you, 1);
+    assert_eq!(state.summary().working, 2);
+    assert_eq!(state.summary().idle, 1);
+
+    // Collapsed initially -> Space expands Falcon and emits lazy LoadCaptainCrew once.
+    assert!(matches!(
+        state.tree.selected_row(),
+        Some(TreeRow::Captain {
+            expanded: false,
+            ..
+        })
+    ));
+    let expand_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char(' '), KeyModifiers::NONE)),
+    );
+    assert!(expand_fx.contains(&MissionEffect::LoadCaptainCrew("jam_cap_falcon".to_owned())));
+
+    let _ = reduce(
+        &mut state,
+        MissionAction::CrewLoaded {
+            captain_id: "jam_cap_falcon".to_owned(),
+            crew: vec![crew_1, crew_2],
+        },
+    );
+
+    let (screen, _) = render_text(&mut state, 100, 24);
+    assert!(
+        screen.contains("▾"),
+        "expanded captain twisty missing:\n{screen}"
+    );
+    assert!(screen.contains("├─"), "crew tree branch missing:\n{screen}");
+    assert!(screen.contains("└─"), "crew tree leaf missing:\n{screen}");
+    assert!(
+        screen.contains("!1"),
+        "single attention badge expected (no double count):\n{screen}"
+    );
+    assert!(
+        screen.contains("Standalone Threads (1)"),
+        "standalone group missing:\n{screen}"
+    );
+
+    // Collapse Falcon back with Left -> hides crew rows; re-expand does not refetch loaded crew.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Left, KeyModifiers::NONE)),
+    );
+    assert!(matches!(
+        state.tree.selected_row(),
+        Some(TreeRow::Captain {
+            expanded: false,
+            ..
+        })
+    ));
+    let re_expand = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Right, KeyModifiers::NONE)),
+    );
+    assert!(!re_expand.contains(&MissionEffect::LoadCaptainCrew("jam_cap_falcon".to_owned())));
+}
+
+#[test]
+fn focus_modal_composer_blocks_all_navigation_keys_and_ignores_release_events() {
+    let guarded_chars = ['1', '2', 'd', 's', 'r', 'j', 'k', 'q', 'b', 'o', '?', ':'];
+    for ch in guarded_chars {
+        let ev = key(KeyCode::Char(ch), KeyModifiers::NONE);
+        for view_kind in [MissionView::Captains, MissionView::Inbox] {
+            let act = map_mission_key(MissionFocus::Composer, view_kind, ev, false);
+            assert_eq!(
+                act,
+                MissionKeyAction::ComposerInput(ev),
+                "char `{ch}` leaked out of Composer in {view_kind:?}"
+            );
+        }
+    }
+
+    // Tab must stay inside Composer (never switch pane).
+    let tab = key(KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(
+        map_mission_key(MissionFocus::Composer, MissionView::Captains, tab, false),
+        MissionKeyAction::ComposerInput(tab)
+    );
+
+    // Emacs Ctrl+D / Ctrl+K stay in Composer; Alt+D / F2 / Alt+M / F3 / Alt+X work safely.
+    let ctrl_d = key(KeyCode::Char('d'), KeyModifiers::CONTROL);
+    let ctrl_k = key(KeyCode::Char('k'), KeyModifiers::CONTROL);
+    assert_eq!(
+        map_mission_key(MissionFocus::Composer, MissionView::Captains, ctrl_d, false),
+        MissionKeyAction::ComposerInput(ctrl_d)
+    );
+    assert_eq!(
+        map_mission_key(MissionFocus::Composer, MissionView::Captains, ctrl_k, false),
+        MissionKeyAction::ComposerInput(ctrl_k)
+    );
+    assert_eq!(
+        map_mission_key(
+            MissionFocus::Composer,
+            MissionView::Captains,
+            key(KeyCode::Char('d'), KeyModifiers::ALT),
+            false,
+        ),
+        MissionKeyAction::CycleDelivery
+    );
+    assert_eq!(
+        map_mission_key(
+            MissionFocus::Composer,
+            MissionView::Captains,
+            key(KeyCode::F(3), KeyModifiers::NONE),
+            false,
+        ),
+        MissionKeyAction::OpenModelPicker
+    );
+
+    // Kitty key-release events are always Noop.
+    let release = KeyEvent {
+        code: KeyCode::Char('q'),
+        modifiers: KeyModifiers::NONE,
+        kind: KeyEventKind::Release,
+        state: KeyEventState::empty(),
+    };
+    assert_eq!(
+        map_mission_key(MissionFocus::Sidebar, MissionView::Captains, release, false),
+        MissionKeyAction::Noop
+    );
+
+    // End-to-end state check: typing "12dsrjkq" in Composer keeps view/quit/digest untouched.
+    let mut state = MissionState::new(MissionView::Captains, None, true);
+    let mut fx = Vec::new();
+    state.activate_thread("jam_t1", &mut fx);
+    state.focus = MissionFocus::Composer;
+    for ch in "12dsrjkq".chars() {
+        let _ = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    assert!(!state.should_quit);
+    assert_eq!(state.view, MissionView::Captains);
+    assert!(!state.digest.open);
+    assert_eq!(state.chat.as_ref().unwrap().composer.lines()[0], "12dsrjkq");
+}
+
+#[test]
+fn narrow_viewport_collapses_single_column_at_50x18_and_40x14() {
+    let falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        0,
+        0,
+    );
+    let mut state = MissionState::new(MissionView::Captains, Some("REXC".to_owned()), true);
+    state.viewport_width = 50;
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon],
+            threads: vec![],
+        },
+    );
+
+    // Starts in single-column List pane at 50x18.
+    assert!(state.is_narrow());
+    assert_eq!(state.narrow_pane, NarrowPane::List);
+    let (list_screen, _) = render_text(&mut state, 50, 18);
+    assert!(
+        list_screen.contains("Captains & Crew"),
+        "list screen:\n{list_screen}"
+    );
+    assert!(
+        !list_screen.contains("Transcript"),
+        "chat must stay hidden in List pane:\n{list_screen}"
+    );
+
+    // Enter opens live Chat and switches to NarrowPane::Chat.
+    let open_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(open_fx.contains(&MissionEffect::FocusThread("jam_cap_falcon".to_owned())));
+    assert_eq!(state.narrow_pane, NarrowPane::Chat);
+    assert_eq!(state.focus, MissionFocus::Transcript);
+
+    let _ = reduce(
+        &mut state,
+        MissionAction::ThreadLoaded {
+            thread_id: "jam_cap_falcon".to_owned(),
+            thread: Box::new(sample_thread(
+                "jam_cap_falcon",
+                "Falcon",
+                ThreadStatus::Idle,
+                None,
+                None,
+            )),
+            messages: vec![sample_message(
+                "01JMSG0001",
+                MessageSource::Assistant,
+                "All green.",
+            )],
+            subagents: vec![],
+        },
+    );
+
+    let (chat_screen, _) = render_text(&mut state, 50, 18);
+    assert!(
+        chat_screen.contains("All green."),
+        "chat screen:\n{chat_screen}"
+    );
+    assert!(
+        !chat_screen.contains("Captains & Crew"),
+        "tree must stay hidden in Chat pane:\n{chat_screen}"
+    );
+
+    // Esc returns cleanly to List pane.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.narrow_pane, NarrowPane::List);
+    assert_eq!(state.focus, MissionFocus::Sidebar);
+
+    // Enter -> Chat, then `b` also returns cleanly to List pane; verify 40x14 zero-panic floor.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    let (tiny_chat, _) = render_text(&mut state, 40, 14);
+    assert!(tiny_chat.contains("All green."));
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('b'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.narrow_pane, NarrowPane::List);
+    let (tiny_list, _) = render_text(&mut state, 40, 14);
+    assert!(tiny_list.contains("Falcon"));
+}
+
+#[test]
+fn needs_you_inbox_inline_reply_honest_refresh_state() {
+    let falcon = sample_captain("jam_cap_falcon", "Falcon", ThreadStatus::Idle, false, 0, 0);
+    let conv_thread = sample_thread(
+        "jam_ask_conv",
+        "Review architecture",
+        ThreadStatus::Waiting,
+        Some(("jam_cap_falcon", "Falcon")),
+        Some(conv_ask("k1", "Approve Option A?\x1b[31m")),
+    );
+    let idle_thread = sample_thread("jam_idle_ok", "Idle thread", ThreadStatus::Idle, None, None);
+
+    let mut state = MissionState::new(MissionView::Inbox, None, true);
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon],
+            threads: vec![conv_thread, idle_thread],
+        },
+    );
+
+    // Only needsYou==true threads appear (idle thread excluded).
+    assert_eq!(state.inbox_items().len(), 1);
+
+    // Item 0 (Conversation): inline reply sends POST /threads/{id}/message and shows honest refreshing state.
+    let (inbox_screen, _) = render_text(&mut state, 100, 24);
+    assert!(
+        inbox_screen.contains("Approve Option A?"),
+        "sanitized ask missing:\n{inbox_screen}"
+    );
+    assert!(
+        !inbox_screen.contains("\x1b["),
+        "raw ANSI escaped into buffer"
+    );
+    assert!(
+        inbox_screen.contains("Falcon"),
+        "captain name missing:\n{inbox_screen}"
+    );
+
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.focus, MissionFocus::Composer);
+    for ch in "Yes, ship A".chars() {
+        let _ = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let send_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(send_fx.iter().any(|e| matches!(
+        e,
+        MissionEffect::SendInboxReply {
+            thread_id,
+            text,
+            delivery: DeliveryMode::Steer,
+            ..
+        } if thread_id == "jam_ask_conv" && text == "Yes, ship A"
+    )));
+
+    // After InboxReplySent, item stays visible showing "Reply sent — refreshing…".
+    let refresh_fx = reduce(
+        &mut state,
+        MissionAction::InboxReplySent {
+            thread_id: "jam_ask_conv".to_owned(),
+            receipt_id: "msg_12345678".to_owned(),
+        },
+    );
+    assert!(refresh_fx.contains(&MissionEffect::RefreshThread("jam_ask_conv".to_owned())));
+    let (refreshing_screen, _) = render_text(&mut state, 100, 24);
+    assert!(
+        refreshing_screen.contains("Reply sent — refreshing…"),
+        "honest refreshing banner missing:\n{refreshing_screen}"
+    );
+
+    // Once ThreadRefreshed confirms needsYou == false, item drops out of Inbox cleanly.
+    let cleared = sample_thread(
+        "jam_ask_conv",
+        "Review architecture",
+        ThreadStatus::Working,
+        Some(("jam_cap_falcon", "Falcon")),
+        None,
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::ThreadRefreshed {
+            thread_id: "jam_ask_conv".to_owned(),
+            thread: Box::new(cleared),
+        },
+    );
+    assert_eq!(state.inbox_items().len(), 0);
+}
+
+#[test]
+fn needs_you_inbox_renders_all_non_conversation_gates_and_jumps_to_chat() {
+    let gate_kinds = [
+        ("jam_ask_env", ThreadAskKind::Environment, "Env Gate"),
+        ("jam_ask_mcp", ThreadAskKind::Mcp, "MCP Gate"),
+        ("jam_ask_credits", ThreadAskKind::Credits, "Credits Gate"),
+        ("jam_ask_desktop", ThreadAskKind::Desktop, "Desktop Gate"),
+        ("jam_ask_feedback", ThreadAskKind::Feedback, "Feedback Gate"),
+        ("jam_ask_term", ThreadAskKind::Terminal, "Terminal Gate"),
+        (
+            "jam_ask_custom",
+            ThreadAskKind::Unknown("custom_gate".to_owned()),
+            "Gate (custom_gate)",
+        ),
+    ];
+
+    let threads: Vec<Thread> = gate_kinds
+        .iter()
+        .map(|(id, kind, _)| {
+            sample_thread(
+                id,
+                id,
+                ThreadStatus::Waiting,
+                None,
+                Some(ThreadAsk {
+                    key: format!("key_{id}"),
+                    kind: kind.clone(),
+                    request_kind: None,
+                    text: None,
+                    cause_key: None,
+                }),
+            )
+        })
+        .collect();
+
+    let mut state = MissionState::new(MissionView::Inbox, None, true);
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![],
+            threads,
+        },
+    );
+
+    // Verify every non-conversation gate renders its exact badge + OSC 8 link + `o` open fallback.
+    for (idx, (id, _, expected_badge)) in gate_kinds.iter().enumerate() {
+        state.inbox_cursor = idx;
+        let (screen, regions) = render_text(&mut state, 100, 24);
+        assert!(
+            screen.contains(expected_badge),
+            "missing `{expected_badge}` for {id}:\n{screen}"
+        );
+        assert!(
+            regions
+                .links
+                .iter()
+                .any(|l| l.url == format!("https://capy.ai/thread/{id}")),
+            "missing OSC 8 link for {id}"
+        );
+        let open_fx = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char('o'), KeyModifiers::NONE)),
+        );
+        assert!(open_fx.contains(&MissionEffect::OpenUrl(format!(
+            "https://capy.ai/thread/{id}"
+        ))));
+    }
+
+    // Pressing Enter on an Inbox item jumps straight into View 1 live Chat for that thread.
+    state.inbox_cursor = 0;
+    let jump_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.view, MissionView::Captains);
+    assert_eq!(state.active_thread_id.as_deref(), Some("jam_ask_env"));
+    assert!(jump_fx.contains(&MissionEffect::FocusThread("jam_ask_env".to_owned())));
+}
+
+#[test]
+fn digest_inspector_renders_markdown_handles_empty_and_respects_reduced_motion() {
+    let falcon = sample_captain("jam_cap_falcon", "Falcon", ThreadStatus::Idle, false, 0, 0);
+    let mut state = MissionState::new(MissionView::Captains, None, true);
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon],
+            threads: vec![],
+        },
+    );
+
+    // Press `d` -> opens Digest inspector, requests lazy fetch and drawer motion.
+    let open_fx = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('d'), KeyModifiers::NONE)),
+    );
+    assert!(state.digest.open);
+    assert_eq!(state.focus, MissionFocus::Digest);
+    assert!(open_fx.contains(&MissionEffect::LoadCaptainDigest(
+        "jam_cap_falcon".to_owned()
+    )));
+    assert!(open_fx.contains(&MissionEffect::TriggerDrawerMotion));
+
+    // Empty digest renders gracefully.
+    let _ = reduce(
+        &mut state,
+        MissionAction::DigestLoaded {
+            captain_id: "jam_cap_falcon".to_owned(),
+            digest: CaptainDigest {
+                path: Some(CaptainDigestPath::Notes),
+                markdown: None,
+                updated_at: None,
+            },
+        },
+    );
+    let (empty_screen, _) = render_text(&mut state, 110, 24);
+    assert!(
+        empty_screen.contains("No digest available for") && empty_screen.contains("Falcon yet."),
+        "{empty_screen}"
+    );
+
+    // Markdown digest renders heading + OSC 8 link.
+    let _ = reduce(
+        &mut state,
+        MissionAction::DigestLoaded {
+            captain_id: "jam_cap_falcon".to_owned(),
+            digest: CaptainDigest {
+                path: Some(CaptainDigestPath::Digest),
+                markdown: Some(
+                    "# Overnight Plan\nSee https://capy.ai/docs for details.".to_owned(),
+                ),
+                updated_at: Some("2026-12-10T07:00:00Z".to_owned()),
+            },
+        },
+    );
+    let (md_screen, regions) = render_text(&mut state, 110, 24);
+    assert!(md_screen.contains("DIGEST.md"), "{md_screen}");
+    assert!(md_screen.contains("Overnight Plan"), "{md_screen}");
+    assert!(
+        regions
+            .links
+            .iter()
+            .any(|l| l.url == "https://capy.ai/docs")
+    );
+
+    // Motion controller: 150ms drawer motion runs when enabled, pauses on FocusLost & reduced motion.
+    let mut motion = MotionController::new(false);
+    motion.trigger_drawer_open();
+    assert!(motion.next_tick().is_some());
+    motion.set_focused(false);
+    assert!(motion.next_tick().is_none(), "FocusLost must pause timers");
+
+    let mut reduced = MotionController::new(true);
+    reduced.trigger_drawer_open();
+    assert!(
+        reduced.next_tick().is_none(),
+        "--reduced-motion must stay 0 FPS"
+    );
+    let _ = Duration::from_millis(150);
+}
+
+#[test]
+fn mission_osc7501_is_root_only_and_osc7577_resumes_and_clears() {
+    let falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        1,
+        2,
+    );
+    let blocked_crew = sample_thread(
+        "jam_crew_1",
+        "Needs approval",
+        ThreadStatus::Waiting,
+        Some(("jam_cap_falcon", "Falcon")),
+        Some(ThreadAsk {
+            key: "a1".to_owned(),
+            kind: ThreadAskKind::Conversation,
+            request_kind: None,
+            text: Some("Sensitive secret prompt".to_owned()),
+            cause_key: None,
+        }),
+    );
+    let idle_crew = sample_thread(
+        "jam_crew_2",
+        "Done task",
+        ThreadStatus::Idle,
+        Some(("jam_cap_falcon", "Falcon")),
+        None,
+    );
+
+    let mut state = MissionState::new(MissionView::Captains, Some("REXC".to_owned()), true);
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon],
+            threads: vec![blocked_crew, idle_crew],
+        },
+    );
+
+    // Dashboard mode enforces root-only OSC 7501 even if children were passed.
+    let root = state.summary().to_osc7501_record();
+    assert!(root.id.is_none());
+    assert_eq!(root.state, StatusState::Blocked);
+    let mut tracker = StatusTracker::new(OwnershipMode::Dashboard, OscPolicy::enabled());
+    let fake_child = StatusRecord::child(
+        StatusId::parse("thread/jam_crew_1").unwrap(),
+        StatusState::Working,
+    );
+    let emitted = tracker.sync(&root, &[fake_child]).expect("sync");
+    assert_eq!(emitted.len(), 1, "only root record may be emitted");
+    assert_eq!(tracker.active_count(), 1);
+    assert!(
+        !emitted[0].contains(":id="),
+        "root-only OSC 7501 must not emit child id: {}",
+        emitted[0]
+    );
+    assert!(
+        !emitted[0].contains("Sensitive"),
+        "never leak ask body into OSC 7501"
+    );
+
+    let expected_title = STANDARD.encode("capy tui: 1 needs you · 1 working · 1 idle");
+    assert!(
+        emitted[0].contains(&format!("title={expected_title}")),
+        "{}",
+        emitted[0]
+    );
+    assert_eq!(
+        tracker.clear_all().as_deref(),
+        Some("\x1b]7501;state=clear\x1b\\")
+    );
+
+    // OSC 7577 resume for `capy tui --project REXC` and clear on exit (honors --no-osc).
+    let resume = build_tui_resume_command(Some("REXC"), true, false, OscPolicy::enabled());
+    let argv = resume.to_argv().expect("argv");
+    assert_eq!(
+        argv,
+        vec!["capy", "tui", "--project", "REXC", "--reduced-motion"]
+    );
+    let seq = encode_resume(
+        4242,
+        1_765_350_000,
+        &resume,
+        Some("/tmp"),
+        "tok123",
+        OscPolicy::enabled(),
+    )
+    .expect("encode")
+    .expect("some");
+    assert!(seq.starts_with("\x1b]7577;pid=4242:time=1765350000:argv="));
+    assert!(seq.contains(":mac="));
+
+    let disabled = encode_resume(
+        4242,
+        1_765_350_000,
+        &resume,
+        Some("/tmp"),
+        "tok123",
+        OscPolicy::disabled(),
+    )
+    .expect("disabled");
+    assert!(disabled.is_none());
+
+    let cleared = encode_clear(4242, 1_765_350_001, "tok123", OscPolicy::enabled())
+        .expect("clear")
+        .expect("some");
+    assert!(cleared.contains(":clear=1:mac="));
+}
+
+#[test]
+fn instant_thread_switch_swaps_preview_and_drops_stale_stream_frames() {
+    use capy_api::stream::{RawSseFrame, StreamEvent, StreamFrame};
+
+    let t1 = sample_thread("jam_t1", "First thread", ThreadStatus::Working, None, None);
+    let t2 = sample_thread("jam_t2", "Second thread", ThreadStatus::Idle, None, None);
+
+    let mut state = MissionState::new(MissionView::Captains, None, true);
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![],
+            threads: vec![t1, t2],
+        },
+    );
+
+    let mut fx = Vec::new();
+    state.activate_thread("jam_t1", &mut fx);
+    assert_eq!(state.active_thread_id.as_deref(), Some("jam_t1"));
+    assert_eq!(fx, vec![MissionEffect::FocusThread("jam_t1".to_owned())]);
+
+    // Instant 0ms switch to t2 pre-seeds title immediately and emits FocusThread(t2).
+    fx.clear();
+    state.activate_thread("jam_t2", &mut fx);
+    assert_eq!(state.active_thread_id.as_deref(), Some("jam_t2"));
+    assert_eq!(fx, vec![MissionEffect::FocusThread("jam_t2".to_owned())]);
+    assert_eq!(
+        state
+            .chat
+            .as_ref()
+            .and_then(|c| c.thread.as_ref())
+            .and_then(|t| t.title.as_deref()),
+        Some("Second thread")
+    );
+
+    // Late SSE frame belonging to previous thread t1 is strictly ignored.
+    let stale_msg = sample_message("01JSTALE0001", MessageSource::Assistant, "STALE_FROM_T1");
+    let stale_frame = StreamFrame {
+        raw: RawSseFrame {
+            event: "transcript".to_owned(),
+            id: Some(stale_msg.id.clone()),
+            data: String::new(),
+        },
+        event: StreamEvent::Transcript(Box::new(stale_msg)),
+    };
+    let _ = reduce(
+        &mut state,
+        MissionAction::ThreadStreamFrames {
+            thread_id: "jam_t1".to_owned(),
+            frames: vec![stale_frame],
+        },
+    );
+    assert!(
+        state.chat.as_ref().unwrap().reducer.messages().is_empty(),
+        "stale frame from previous thread must not leak into new thread transcript"
+    );
+}
+
+#[test]
+fn cli_tui_guardrails_reject_non_tty_json_and_zero_timeout() {
+    let bin = env!("CARGO_BIN_EXE_capy");
+
+    let non_tty = Command::new(bin)
+        .args(["tui"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn capy tui");
+    assert_eq!(non_tty.status.code(), Some(2));
+
+    let json_flag = Command::new(bin)
+        .args(["tui", "--json"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn capy tui --json");
+    assert_eq!(json_flag.status.code(), Some(2));
+
+    let bad_timeout = Command::new(bin)
+        .args(["--timeout", "0", "tui"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn capy --timeout 0 tui");
+    assert_eq!(bad_timeout.status.code(), Some(2));
+}
