@@ -30,7 +30,8 @@ capy tui [OPTIONS]
 | `--view <captains|inbox>` | Start in View 1 (`captains`, default) or View 2 (`inbox`) |
 | `--reduced-motion` | Disable `tachyonfx` transitions and breathing rail (also honors `CAPY_REDUCED_MOTION=1`) |
 | `--no-mouse` | Release SGR mouse capture on startup for native text selection |
-| `--no-osc` | Suppress OSC 7501 status, OSC 7577 resume, and OSC 8 hyperlinks |
+| `--images <auto|kitty|halfblocks|off>` | Inline image preview mode (also honors `CAPY_IMAGES`; `--no-osc` forces `halfblocks`/`off`) |
+| `--no-osc` | Suppress OSC 7501 status, OSC 7577 resume, OSC 8 hyperlinks, and Kitty graphics |
 | `--no-color` | Monochrome chrome (also honors `NO_COLOR=1` and `CLICOLOR=0`) |
 | `--api-url <URL>` | Override API base URL (takes precedence over `CAPY_API_BASE_URL` and config) |
 | `--timeout <SECS>` | Override per-read HTTP socket timeout (`>= 1` second) |
@@ -86,7 +87,7 @@ capy tui [OPTIONS]
 ## Launch: `capy attach <THREAD_ID>`
 
 ```sh
-capy attach <THREAD_ID> [--subagents] [--reduced-motion] [--no-mouse] [--no-osc] [--no-color]
+capy attach <THREAD_ID> [--subagents] [--images <auto|kitty|halfblocks|off>] [--reduced-motion] [--no-mouse] [--no-osc] [--no-color]
 ```
 
 Opens a focused single-thread pane with full OSC 7501 root + bounded child
@@ -115,7 +116,8 @@ or Inbox inline reply), printable keys (`1`, `2`, `d`, `s`, `r`, `j`, `k`, `q`,
 | `d` | Toggle Captain Digest inspector drawer (`capy tui`) |
 | `s` | Toggle Subagents drawer |
 | `t` | Expand or collapse committed tool-call details |
-| `PgUp` / `PgDn` / `g` / `G` | Page scroll / jump top / follow bottom |
+| `g` | Cycle inline image preview mode (`auto` → `halfblocks` → `off`) |
+| `PgUp` / `PgDn` / `Home` / `G` | Page scroll / jump top / follow bottom |
 | `o` | Open the selected thread (`https://capy.ai/thread/<id>`) in your browser |
 | `r` | Refresh snapshot, active thread, subagents, and open digest |
 | `Ctrl+P` / `:` | Open Command Palette |
@@ -164,5 +166,26 @@ Below 80 columns (tested down to `40x14`), both TUIs adapt automatically:
   `Esc`/`b` → List), and stacks the Inbox list above the detail/reply box.
 - `capy attach` trims secondary header metadata and stacks the subagents drawer
   above the transcript.
+- Below 60 columns, inline image attachments automatically switch from Kitty
+  Graphics to crisp Unicode half-blocks (or compact attachment cards under 12
+  inner columns).
 - Terminal focus-out (`CSI ?1004`) pauses all `tachyonfx` motion and snapshot
   refresh timers, idling at **0 FPS** to preserve battery.
+
+## Inline image previews
+
+Both `capy attach` and `capy tui` recognize `image/png`, `image/jpeg`,
+`image/gif`, and `image/webp` attachments (by MIME type or filename
+extension) and render bounded previews (up to 12 rows tall) inline beneath the
+attachment card:
+
+- **Lazy & bounded:** only visible attachments in the active thread are fetched
+  via presigned URLs (without `Authorization`), capped at **10 MiB** per file,
+  decoded off the UI thread, and retained in a **16-entry LRU cache**.
+- **Protocol selection:** `--images auto` (or `CAPY_IMAGES=auto`) uses Kitty
+  Graphics (`U=1` Unicode placeholders) on Kitty, Ghostty, and Rex when
+  `--no-osc` is inactive and viewport width is `>= 60` columns, and falls
+  back cleanly to Unicode half-blocks elsewhere without mutating tmux settings.
+- **Runtime toggle:** press `g` in any Navigation focus (or run **Cycle inline
+  image mode** in the Command Palette) to cycle `auto` → `halfblocks` →
+  `off`.
