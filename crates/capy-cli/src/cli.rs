@@ -59,6 +59,12 @@ pub enum Command {
         command: ConfigCommand,
     },
 
+    /// Install, remove, or inspect Rex Lua integration.
+    Rex {
+        #[command(subcommand)]
+        command: RexCommand,
+    },
+
     /// Check configuration, API authentication, terminal capabilities, and Rex availability.
     Doctor,
 
@@ -178,6 +184,49 @@ pub enum ConfigCommand {
         key: String,
         /// New value (empty string clears optional settings).
         value: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RexCommand {
+    /// Install managed capy.lua and the init.lua setup block for Rex.
+    Install {
+        /// Override Rex configuration directory.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Apply changes without interactive confirmation.
+        #[arg(long)]
+        yes: bool,
+        /// Overwrite user-modified capy.lua.
+        #[arg(long)]
+        force: bool,
+        /// Preview planned changes without writing files.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print bundled capy.lua to stdout without touching disk.
+        #[arg(long)]
+        print: bool,
+    },
+    /// Remove managed capy.lua and strip the capy-ai block from init.lua.
+    Uninstall {
+        /// Override Rex configuration directory.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Apply changes without interactive confirmation.
+        #[arg(long)]
+        yes: bool,
+        /// Remove capy.lua even if modified by hand.
+        #[arg(long)]
+        force: bool,
+        /// Preview planned removals without modifying files.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show Rex config paths, capy.lua integrity, and Rex availability.
+    Status {
+        /// Override Rex configuration directory.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
     },
 }
 

@@ -7,6 +7,7 @@ pub mod config;
 pub mod doctor;
 pub mod messages;
 pub mod projects;
+pub mod rex;
 pub mod subagents;
 pub mod threads;
 
@@ -55,6 +56,7 @@ pub async fn dispatch(args: Args) -> Result<ExitCode, CliError> {
         Command::Auth { command } => auth::run(command, out).await,
         Command::Config { command } => config::run(command, out),
         Command::Doctor => doctor::run(out).await,
+        Command::Rex { command } => rex::run(command, out),
         Command::Projects { command } => projects::run(command, out).await,
         Command::Captains { command } => captains::run(command, out).await,
         Command::Threads { command } => threads::run(command, out).await,

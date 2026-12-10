@@ -7,6 +7,7 @@ mod cmd;
 pub mod config;
 pub mod exit;
 pub mod output;
+pub mod rex;
 pub mod term;
 pub mod tui;
 
