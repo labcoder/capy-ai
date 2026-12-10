@@ -11,12 +11,20 @@ use capy_api::models::{
     ThreadStatus,
 };
 use capy_api::stream::{RunPhase, StreamEvent, StreamFrame, TranscriptReducer, TurnPhase};
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::KeyEvent;
 use ratatui::style::Style;
 use ratatui_textarea::TextArea;
 
-use crate::term::sanitize::{sanitize_single_line, validate_http_url};
+use crate::term::sanitize::validate_http_url;
 use crate::tui::keymap::{Focus, KeyAction, map_key};
+use crate::tui::modal::{
+    confirm_modal, filtered_models, filtered_palette_commands, handle_modal_input,
+    move_modal_selection,
+};
+use crate::tui::paste::{apply_paste, cancel_unconfirmed_chip, confirm_next_chip};
+
+pub use crate::tui::modal::{ModalKind, PaletteCommand};
+pub use crate::tui::paste::{AttachChipStatus, PendingAttachChip, detect_local_file_path};
 
 /// Maximum committed messages retained in memory per transcript view.
 pub const MAX_SCROLLBACK_MESSAGES: usize = 2_000;
@@ -28,104 +36,6 @@ const DEFAULT_MODELS: &[&str] = &[
     "openai/gpt-5.4",
     "google/gemini-3.1-pro",
 ];
-
-/// Active modal dialog overlay.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ModalKind {
-    CommandPalette { query: String, selected: usize },
-    ModelPicker { query: String, selected: usize },
-    Help,
-}
-
-/// Commands executable from the Command Palette modal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaletteCommand {
-    FocusComposer,
-    ToggleSubagents,
-    CycleDelivery,
-    OpenModelPicker,
-    ToggleToolCalls,
-    ToggleMouseCapture,
-    OpenExternalUrl,
-    RefreshAll,
-    InterruptRun,
-    ShowHelp,
-    Quit,
-}
-
-impl PaletteCommand {
-    /// All palette commands in display order.
-    pub const ALL: &'static [Self] = &[
-        Self::FocusComposer,
-        Self::ToggleSubagents,
-        Self::CycleDelivery,
-        Self::OpenModelPicker,
-        Self::ToggleToolCalls,
-        Self::ToggleMouseCapture,
-        Self::OpenExternalUrl,
-        Self::RefreshAll,
-        Self::InterruptRun,
-        Self::ShowHelp,
-        Self::Quit,
-    ];
-
-    /// Human-readable title shown in the Command Palette.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::FocusComposer => "Focus composer",
-            Self::ToggleSubagents => "Toggle subagents drawer",
-            Self::CycleDelivery => "Cycle delivery mode (steer / interrupt / queue)",
-            Self::OpenModelPicker => "Switch model",
-            Self::ToggleToolCalls => "Toggle expanded tool-call details",
-            Self::ToggleMouseCapture => "Toggle mouse capture (native copy)",
-            Self::OpenExternalUrl => "Open thread in capy.ai",
-            Self::RefreshAll => "Refresh thread & subagents",
-            Self::InterruptRun => "Interrupt active run",
-            Self::ShowHelp => "Show keyboard shortcuts",
-            Self::Quit => "Quit capy attach",
-        }
-    }
-
-    /// Shortcut hint shown on the right edge of the Command Palette row.
-    pub const fn shortcut(self) -> &'static str {
-        match self {
-            Self::FocusComposer => "i / Tab",
-            Self::ToggleSubagents => "s",
-            Self::CycleDelivery => "Alt+D / F2",
-            Self::OpenModelPicker => "Alt+M / F3",
-            Self::ToggleToolCalls => "t",
-            Self::ToggleMouseCapture => "Alt+X",
-            Self::OpenExternalUrl => "o",
-            Self::RefreshAll => "r",
-            Self::InterruptRun => "",
-            Self::ShowHelp => "?",
-            Self::Quit => "q",
-        }
-    }
-}
-
-/// Lifecycle of a pasted local file attachment chip.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AttachChipStatus {
-    /// Queued from bracketed paste; requires explicit `Enter` to upload or `Esc` to paste as text.
-    Unconfirmed,
-    /// User confirmed upload; `POST /files` + presigned `PUT` in flight.
-    Uploading,
-    /// Uploaded and ready to send with the next message.
-    Uploaded(MessageFile),
-    /// Upload failed with a sanitized error message.
-    Failed(String),
-}
-
-/// One pending attachment chip surfaced above the composer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PendingAttachChip {
-    pub id: u64,
-    pub raw_paste: String,
-    pub path: PathBuf,
-    pub size_bytes: u64,
-    pub status: AttachChipStatus,
-}
 
 /// State of replying to a `ThreadAskKind::Conversation` ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -345,35 +255,21 @@ impl AttachState {
 
     /// Returns filtered Command Palette items for `query`.
     pub fn filtered_palette_commands(query: &str) -> Vec<PaletteCommand> {
-        let needle = query.trim().to_ascii_lowercase();
-        if needle.is_empty() {
-            return PaletteCommand::ALL.to_vec();
-        }
-        PaletteCommand::ALL
-            .iter()
-            .copied()
-            .filter(|cmd| cmd.label().to_ascii_lowercase().contains(&needle))
-            .collect()
+        filtered_palette_commands(query)
     }
 
-    /// Returns filtered model choices for the Model Picker, including an explicit
-    /// custom-ID entry when `query` doesn't exactly match an existing model.
+    /// Returns filtered model choices for the Model Picker.
     pub fn filtered_models(&self, query: &str) -> Vec<String> {
-        let trimmed = query.trim();
-        let needle = trimmed.to_ascii_lowercase();
-        let mut items: Vec<String> = self
-            .known_models
-            .iter()
-            .filter(|m| needle.is_empty() || m.to_ascii_lowercase().contains(&needle))
-            .cloned()
-            .collect();
-        if !trimmed.is_empty() && !items.iter().any(|m| m == trimmed) {
-            items.push(trimmed.to_owned());
-        }
-        items
+        filtered_models(&self.known_models, query)
     }
 
-    fn record_known_model(&mut self, model: Option<&str>) {
+    pub(crate) fn alloc_chip_id(&mut self) -> u64 {
+        let id = self.next_chip_id;
+        self.next_chip_id = self.next_chip_id.wrapping_add(1);
+        id
+    }
+
+    pub(crate) fn record_known_model(&mut self, model: Option<&str>) {
         if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty())
             && !self.known_models.iter().any(|existing| existing == m)
         {
@@ -381,7 +277,7 @@ impl AttachState {
         }
     }
 
-    fn open_modal(&mut self, modal: ModalKind, effects: &mut Vec<AttachEffect>) {
+    pub(crate) fn open_modal(&mut self, modal: ModalKind, effects: &mut Vec<AttachEffect>) {
         if self.focus != Focus::Modal {
             self.prev_focus = self.focus;
         }
@@ -390,13 +286,13 @@ impl AttachState {
         effects.push(AttachEffect::TriggerModalMotion);
     }
 
-    fn close_modal(&mut self, effects: &mut Vec<AttachEffect>) {
+    pub(crate) fn close_modal(&mut self, effects: &mut Vec<AttachEffect>) {
         self.modal = None;
         self.focus = self.prev_focus;
         effects.push(AttachEffect::ClearModalMotion);
     }
 
-    fn cycle_delivery(&mut self) {
+    pub(crate) fn cycle_delivery(&mut self) {
         self.delivery = match self.delivery {
             DeliveryMode::Steer => DeliveryMode::Interrupt,
             DeliveryMode::Interrupt => DeliveryMode::Queue,
@@ -404,6 +300,10 @@ impl AttachState {
         };
         let label = delivery_label(&self.delivery);
         self.status_toast = Some(format!("Delivery mode: {label}"));
+    }
+
+    pub(crate) fn apply_key_action(&mut self, action: KeyAction, effects: &mut Vec<AttachEffect>) {
+        apply_key_action(self, action, effects);
     }
 
     fn scroll_up(&mut self, lines: u16) {
@@ -454,9 +354,7 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
             let key_action = map_key(state.focus, key, state.has_unconfirmed_chip());
             apply_key_action(state, key_action, &mut effects);
         }
-        AttachAction::Paste(raw) => {
-            apply_paste(state, raw);
-        }
+        AttachAction::Paste(raw) => apply_paste(state, raw),
         AttachAction::MouseScrollUp(lines) => {
             if state.focus != Focus::Modal {
                 state.scroll_up(lines);
@@ -526,27 +424,7 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
         AttachAction::SubagentStreamFrames {
             subagent_id,
             frames,
-        } => {
-            if state.focused_subagent_id.as_deref() == Some(subagent_id.as_str()) {
-                let mut changed = false;
-                let reducer = state
-                    .subagent_reducer
-                    .get_or_insert_with(TranscriptReducer::new);
-                for frame in &frames {
-                    if !matches!(frame.event, StreamEvent::Heartbeat) {
-                        changed = true;
-                    }
-                    reducer.apply_frame(frame);
-                }
-                compact_reducer_if_needed(reducer);
-                if changed {
-                    if state.follow {
-                        state.scroll_offset = 0;
-                    }
-                    state.dirty = true;
-                }
-            }
-        }
+        } => apply_subagent_stream_frames(state, &subagent_id, &frames),
         AttachAction::ChipUploaded { chip_id, file } => {
             if let Some(chip) = state.pending_chips.iter_mut().find(|c| c.id == chip_id) {
                 chip.status = AttachChipStatus::Uploaded(file);
@@ -730,34 +608,11 @@ fn select_subagent_row(state: &mut AttachState, effects: &mut Vec<AttachEffect>)
     }
 }
 
-fn confirm_next_chip(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
-    if let Some(chip) = state
-        .pending_chips
-        .iter_mut()
-        .find(|c| c.status == AttachChipStatus::Unconfirmed)
-    {
-        chip.status = AttachChipStatus::Uploading;
-        effects.push(AttachEffect::UploadFile {
-            chip_id: chip.id,
-            path: chip.path.clone(),
-        });
-        state.status_toast = Some("Uploading attachment…".to_owned());
-    }
-}
-
 fn handle_escape(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
     match state.focus {
         Focus::Modal => state.close_modal(effects),
         Focus::Composer => {
-            if let Some(pos) = state
-                .pending_chips
-                .iter()
-                .rposition(|c| c.status == AttachChipStatus::Unconfirmed)
-            {
-                let chip = state.pending_chips.remove(pos);
-                state.composer.insert_str(&chip.raw_paste);
-                state.status_toast = Some("Pasted file path as plain text".to_owned());
-            } else {
+            if !cancel_unconfirmed_chip(state) {
                 state.focus = Focus::Transcript;
             }
         }
@@ -776,46 +631,6 @@ fn handle_escape(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
     }
 }
 
-fn apply_paste(state: &mut AttachState, raw: String) {
-    if raw.is_empty() {
-        return;
-    }
-
-    match &mut state.modal {
-        Some(
-            ModalKind::CommandPalette { query, selected }
-            | ModalKind::ModelPicker { query, selected },
-        ) => {
-            let clean = sanitize_single_line(&raw);
-            if !clean.is_empty() {
-                query.push_str(&clean);
-                *selected = 0;
-                state.dirty = true;
-            }
-            return;
-        }
-        Some(ModalKind::Help) => return,
-        None => {}
-    }
-
-    state.focus = Focus::Composer;
-    if let Some((path, size_bytes)) = detect_local_file_path(&raw) {
-        let id = state.next_chip_id;
-        state.next_chip_id = state.next_chip_id.wrapping_add(1);
-        state.pending_chips.push(PendingAttachChip {
-            id,
-            raw_paste: raw,
-            path,
-            size_bytes,
-            status: AttachChipStatus::Unconfirmed,
-        });
-        state.status_toast = Some("Confirm attachment with Enter or Esc to paste text".to_owned());
-    } else {
-        state.composer.insert_str(&raw);
-    }
-    state.dirty = true;
-}
-
 fn submit_composer(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
     if state.sending {
         state.status_toast = Some("Message already sending…".to_owned());
@@ -831,10 +646,7 @@ fn submit_composer(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
         return;
     }
 
-    let text = state.composer.lines().join(
-        "
-",
-    );
+    let text = state.composer.lines().join("\n");
     let uploaded_files: Vec<MessageFile> = state
         .pending_chips
         .iter()
@@ -866,118 +678,6 @@ fn submit_composer(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
         client_key,
         was_conversation_ask,
     });
-}
-
-fn move_modal_selection(state: &mut AttachState, delta: isize) {
-    let count = match &state.modal {
-        Some(ModalKind::CommandPalette { query, .. }) => {
-            AttachState::filtered_palette_commands(query).len()
-        }
-        Some(ModalKind::ModelPicker { query, .. }) => state.filtered_models(query).len(),
-        Some(ModalKind::Help) | None => return,
-    };
-    if count == 0 {
-        return;
-    }
-    if let Some(
-        ModalKind::CommandPalette { selected, .. } | ModalKind::ModelPicker { selected, .. },
-    ) = &mut state.modal
-    {
-        if delta < 0 {
-            *selected = selected.saturating_sub(1);
-        } else {
-            *selected = (*selected + 1).min(count - 1);
-        }
-    }
-}
-
-fn confirm_modal(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
-    match state.modal.clone() {
-        Some(ModalKind::CommandPalette { query, selected }) => {
-            let items = AttachState::filtered_palette_commands(&query);
-            state.close_modal(effects);
-            if let Some(&cmd) = items.get(selected) {
-                execute_palette_command(state, cmd, effects);
-            }
-        }
-        Some(ModalKind::ModelPicker { query, selected }) => {
-            let items = state.filtered_models(&query);
-            state.close_modal(effects);
-            if let Some(chosen) = items.get(selected).cloned() {
-                state.record_known_model(Some(&chosen));
-                state.selected_model = Some(chosen.clone());
-                state.status_toast = Some(format!("Model override: {chosen}"));
-            }
-        }
-        Some(ModalKind::Help) => state.close_modal(effects),
-        None => {}
-    }
-}
-
-fn execute_palette_command(
-    state: &mut AttachState,
-    cmd: PaletteCommand,
-    effects: &mut Vec<AttachEffect>,
-) {
-    match cmd {
-        PaletteCommand::FocusComposer => state.focus = Focus::Composer,
-        PaletteCommand::ToggleSubagents => {
-            apply_key_action(state, KeyAction::ToggleSubagents, effects);
-        }
-        PaletteCommand::CycleDelivery => state.cycle_delivery(),
-        PaletteCommand::OpenModelPicker => {
-            state.open_modal(
-                ModalKind::ModelPicker {
-                    query: String::new(),
-                    selected: 0,
-                },
-                effects,
-            );
-        }
-        PaletteCommand::ToggleToolCalls => {
-            apply_key_action(state, KeyAction::ToggleToolCalls, effects);
-        }
-        PaletteCommand::ToggleMouseCapture => {
-            apply_key_action(state, KeyAction::ToggleMouseCapture, effects);
-        }
-        PaletteCommand::OpenExternalUrl => {
-            apply_key_action(state, KeyAction::OpenExternalUrl, effects);
-        }
-        PaletteCommand::RefreshAll => {
-            apply_key_action(state, KeyAction::Refresh, effects);
-        }
-        PaletteCommand::InterruptRun => {
-            state.status_toast = Some("Requesting interrupt…".to_owned());
-            effects.push(AttachEffect::InterruptThread);
-        }
-        PaletteCommand::ShowHelp => state.open_modal(ModalKind::Help, effects),
-        PaletteCommand::Quit => state.should_quit = true,
-    }
-}
-
-fn handle_modal_input(state: &mut AttachState, key: KeyEvent, effects: &mut Vec<AttachEffect>) {
-    match &mut state.modal {
-        Some(ModalKind::Help) => {
-            if matches!(key.code, KeyCode::Char('?' | 'q')) {
-                state.close_modal(effects);
-            }
-        }
-        Some(
-            ModalKind::CommandPalette { query, selected }
-            | ModalKind::ModelPicker { query, selected },
-        ) => match key.code {
-            KeyCode::Backspace => {
-                query.pop();
-                *selected = 0;
-            }
-            KeyCode::Char(c) => {
-                query.push(c);
-                *selected = 0;
-            }
-            _ => {}
-        },
-        None => {}
-    }
 }
 
 fn apply_root_stream_frames(
@@ -1037,9 +737,7 @@ fn apply_root_stream_frames(
                 changed = true;
                 state.status_toast = Some(format!("Stream error: {}", err.message));
             }
-            _ => {
-                changed = true;
-            }
+            _ => changed = true,
         }
     }
 
@@ -1059,6 +757,33 @@ fn apply_root_stream_frames(
     }
 }
 
+fn apply_subagent_stream_frames(
+    state: &mut AttachState,
+    subagent_id: &str,
+    frames: &[StreamFrame],
+) {
+    if state.focused_subagent_id.as_deref() != Some(subagent_id) {
+        return;
+    }
+    let mut changed = false;
+    let reducer = state
+        .subagent_reducer
+        .get_or_insert_with(TranscriptReducer::new);
+    for frame in frames {
+        if !matches!(frame.event, StreamEvent::Heartbeat) {
+            changed = true;
+        }
+        reducer.apply_frame(frame);
+    }
+    compact_reducer_if_needed(reducer);
+    if changed {
+        if state.follow {
+            state.scroll_offset = 0;
+        }
+        state.dirty = true;
+    }
+}
+
 fn bound_messages(mut messages: Vec<Message>) -> Vec<Message> {
     if messages.len() > MAX_SCROLLBACK_MESSAGES {
         let drop_count = messages.len() - MAX_SCROLLBACK_MESSAGES;
@@ -1075,63 +800,6 @@ fn compact_reducer_if_needed(reducer: &mut TranscriptReducer) {
         let start = reducer.messages().len() - MAX_SCROLLBACK_MESSAGES;
         let kept = reducer.messages()[start..].to_vec();
         *reducer = TranscriptReducer::with_messages(kept);
-    }
-}
-
-/// Detects whether a single-line bracketed paste resolves to an existing local regular file.
-pub fn detect_local_file_path(raw: &str) -> Option<(PathBuf, u64)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
-        return None;
-    }
-
-    let unquoted = strip_matching_quotes(trimmed);
-    if let Some(found) = check_regular_file(unquoted) {
-        return Some(found);
-    }
-
-    if unquoted.contains('\\') {
-        let unescaped = unescape_shell_path(unquoted);
-        if let Some(found) = check_regular_file(&unescaped) {
-            return Some(found);
-        }
-    }
-
-    None
-}
-
-fn strip_matching_quotes(s: &str) -> &str {
-    if s.len() >= 2
-        && ((s.starts_with('\'') && s.ends_with('\'')) || (s.starts_with('"') && s.ends_with('"')))
-    {
-        &s[1..s.len() - 1]
-    } else {
-        s
-    }
-}
-
-fn unescape_shell_path(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\'
-            && let Some(next) = chars.next()
-        {
-            out.push(next);
-            continue;
-        }
-        out.push(c);
-    }
-    out
-}
-
-fn check_regular_file(candidate: &str) -> Option<(PathBuf, u64)> {
-    let path = PathBuf::from(candidate);
-    let meta = std::fs::metadata(&path).ok()?;
-    if meta.is_file() {
-        Some((path, meta.len()))
-    } else {
-        None
     }
 }
 

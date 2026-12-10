@@ -1,10 +1,14 @@
 //! Single-thread live TUI pane (`capy attach <THREAD_ID>`).
 
 pub mod keymap;
+pub mod modal;
 pub mod motion;
 pub mod osc_backend;
+pub mod osc_sync;
+pub mod paste;
 pub mod runner;
 pub mod state;
+pub mod stream_worker;
 pub mod theme;
 pub mod widgets;
 

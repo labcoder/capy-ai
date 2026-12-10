@@ -18,8 +18,12 @@ crates/capy-cli/src/tui/
   keymap.rs       pure Focus × KeyEvent -> KeyAction router (zero collisions)
   motion.rs       tachyonfx calm motion controller, <= 8 fps rail, FocusLost pause
   osc_backend.rs  Osc8Backend<B> post-render hyperlink stamper + DEC 2026 markers
+  paste.rs        local file paste detection & explicit attach-chip confirmation
+  modal.rs        Command Palette, Model Picker, and Help modal state machine
   state.rs        pure TEA AttachState / AttachAction / AttachEffect / reduce
-  runner.rs       async event loop, 1+1 SSE workers, 429 polling fallback, OSC 7501/7577
+  stream_worker.rs 1+1 SSE background workers with burst coalescing & 429 polling fallback
+  osc_sync.rs     OSC 7501 status syncing, OSC 7577 resume/clear, external URL opener
+  runner.rs       lean TEA event loop, frame rendering, and side-effect dispatch
   widgets/
     mod.rs        responsive layout (>= 80 cols split vs < 80 cols stacked)
     header.rs     1-line status bar (credits labeled as credits, badges)
