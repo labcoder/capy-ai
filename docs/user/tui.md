@@ -6,7 +6,7 @@ SSE stream budget:
 
 - **`capy tui`** — full-screen Mission Control: Captains & expandable indented
   crew tree, live chat, Captain Digest inspector (`NOTES.md` / `DIGEST.md`),
-  and a unified Needs-You Inbox.
+  unified Needs-You Inbox, and Snapshot Project Overview.
 - **`capy attach <THREAD_ID>`** — compact single-thread live pane designed to
   sit in a split next to your editor (or full-screen on Rex iOS).
 
@@ -27,7 +27,7 @@ capy tui [OPTIONS]
 | `--project <CODE|ID>` | Scope Captains, crew tree, and Inbox to one project |
 | `--captain <ID|NAME>` | Pre-select and expand a Captain by `jam_...` ID or unambiguous name |
 | `--thread <ID>` | Pre-select and open a specific thread in live Chat |
-| `--view <captains|inbox>` | Start in View 1 (`captains`, default) or View 2 (`inbox`) |
+| `--view <captains|inbox|overview>` | Start in View 1 (`captains`, default), View 2 (`inbox`), or View 3 (`overview`) |
 | `--reduced-motion` | Disable `tachyonfx` transitions and breathing rail (also honors `CAPY_REDUCED_MOTION=1`) |
 | `--no-mouse` | Release SGR mouse capture on startup for native text selection |
 | `--images <auto|kitty|halfblocks|off>` | Inline image preview mode (also honors `CAPY_IMAGES`; `--no-osc` forces `halfblocks`/`off`) |
@@ -73,6 +73,21 @@ capy tui [OPTIONS]
 - Press `Enter` on any Inbox item to jump straight into View 1 live Chat for
   that thread.
 
+### View 3 — Snapshot Project Overview (`3`)
+
+- **Active Projects table:** lists accessible projects (`CODE`, `NAME`, total
+  snapshot threads, working threads, and attention count) derived from
+  `GET /projects` and the active snapshot's deduplicated thread tree.
+- **Open Issues by State:** groups open issues (`GET /issues?status=open`)
+  under organization workflow states (`GET /issue-states`), preserving workflow
+  order and keeping scrollable navigation (`j`/`k`/`PgUp`/`PgDn`/`Home`/`G`).
+- **Usage Balance summary:** displays the organization's spendable USD credit
+  balance (`GET /usage/balance`), gracefully showing `unavailable (403)` when
+  the API key lacks org-wide billing permission without failing the view.
+- **Lazy & storm-free:** Overview endpoints fetch only when first entering
+  View 3 (or launching with `--view overview`) and on explicit `r` refresh —
+  never on background polling timers.
+
 ### Terminal protocols in `capy tui`
 
 - **OSC 7501 (root-only):** emits a single root status summary across unique
@@ -99,7 +114,7 @@ subagent reporting (up to 32 records) and read-only OSC 7577 resume.
 
 Keys are routed strictly by active focus (`Sidebar`, `Transcript`, `Composer`,
 `Subagents`, `Digest`, or `Modal`). While the **Composer** is focused (in chat
-or Inbox inline reply), printable keys (`1`, `2`, `d`, `s`, `r`, `j`, `k`, `q`,
+or Inbox inline reply), printable keys (`1`, `2`, `3`, `d`, `s`, `r`, `j`, `k`, `q`,
 `b`, `o`, `Tab`) and Emacs editing chords (`Ctrl+D`, `Ctrl+K`, `Ctrl+A`,
 `Ctrl+E`) stay literal inside the editor.
 
@@ -107,7 +122,7 @@ or Inbox inline reply), printable keys (`1`, `2`, `d`, `s`, `r`, `j`, `k`, `q`,
 
 | Key | Action |
 | --- | --- |
-| `1` / `2` | Switch between Captains & Chat (`1`) and Needs-You Inbox (`2`) (`capy tui`) |
+| `1` / `2` / `3` | Switch between Captains & Chat (`1`), Needs-You Inbox (`2`), and Project Overview (`3`) (`capy tui`) |
 | `j` / `k` / `↑` / `↓` | Move cursor in tree/inbox/subagents or scroll transcript/digest |
 | `Space` / `←` / `→` | Expand or collapse Captain crew subtree or Standalone group (`capy tui`) |
 | `Enter` | Open highlighted thread in live Chat (or focus selected subagent) |
@@ -163,7 +178,9 @@ Below 80 columns (tested down to `40x14`), both TUIs adapt automatically:
 
 - `capy tui` collapses its 2-column split into a clean single-column view
   (Tree/List OR active Chat, switching smoothly via `Enter` → Chat and
-  `Esc`/`b` → List), and stacks the Inbox list above the detail/reply box.
+  `Esc`/`b` → List), stacks the Inbox list above the detail/reply box, and
+  stacks View 3 Overview's projects and open-issues panels into one scrollable
+  column.
 - `capy attach` trims secondary header metadata and stacks the subagents drawer
   above the transcript.
 - Below 60 columns, inline image attachments automatically switch from Kitty

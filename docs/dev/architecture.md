@@ -4,11 +4,13 @@
 network client knows nothing about terminals, and the binary owns every byte it
 prints.
 
-> **Status: `capy-api` REST + SSE client landed.** `capy-api` implements auth redaction,
-> typed `_tag` errors, `reqwest` (`rustls` + `ring`) transport with bounded retries,
-> pagination, lenient OpenAPI models, REST endpoints, and SSE streaming (`stream/`)
-> with `Last-Event-ID` resume and deterministic transcript reduction. `capy-cli`
-> subcommands and the TUI remain planned.
+> **Status: v0.2.0 complete (`capy-api` + CLI + `capy attach` + `capy tui` + `capy rex`).**
+> Both crates are implemented end-to-end with zero C dependencies: `capy-api`
+> covers projects, captains, threads, messages, files, subagents, issues, reviews,
+> usage, and SSE streaming; `capy-cli` ships all CLI subcommands (including
+> `issues`, `reviews`, `usage`), `capy attach`, `capy tui` (Captains & Crew
+> tree, Inbox, inline Kitty Graphics / half-blocks, and Snapshot Project Overview),
+> and `capy rex install|uninstall|status`.
 
 ## Crates
 
@@ -21,8 +23,11 @@ prints.
 graph TD
     bin["capy-cli<br/>(binary: capy)"] -->|depends on| api["capy-api<br/>(library)"]
     bin --> clap["clap (derive)"]
-    bin --> tui["ratatui + crossterm<br/>+ tachyonfx"]
+    bin --> tui["ratatui + crossterm + tachyonfx<br/>ratatui-image + tui-markdown"]
+    bin --> cmd["cmd/ (projects, captains, threads,<br/>issues, reviews, usage, rex)"]
+    bin --> mission["tui/mission/ (1 Captains, 2 Inbox,<br/>3 Overview, 1+1 SSE budget)"]
     api --> reqwest["reqwest<br/>rustls + ring"]
+    api --> endpoints["endpoints/ + models/<br/>(issues, reviews, usage, sse)"]
     api --> serde["serde / serde_json"]
     api --> error["thiserror"]
 ```
@@ -56,8 +61,8 @@ crates/capy-api/src/
   error.rs        typed ApiError mapping Capy _tag error payloads
   client.rs       CapyClient (reqwest rustls+ring), URL builder, idempotent retry/backoff
   pagination.rs   Page<T>, query params, and collect_all helper
-  models/         lenient serde models (common, project, captain, thread, message, file, subagent, usage)
-  endpoints/      resource methods (projects, captains, threads, messages, files, subagents, usage)
+  models/         lenient serde models (common, project, captain, thread, message, file, subagent, issue, review, usage)
+  endpoints/      resource methods (projects, captains, threads, messages, files, subagents, issues, reviews, usage)
   stream/
     mod.rs        public SSE exports
     parser.rs     incremental bounded byte-chunk SseParser (CRLF/LF, UTF-8, retry, id)
@@ -70,10 +75,10 @@ crates/capy-cli/src/
   main.rs         entry point
   cli.rs          clap definitions
   term/           OSC 7501/7577/8/52, sanitization, capability probes, TerminalGuard
-  output/         [planned] table, JSON, TSV, and quiet renderers
-  commands/       [planned] one module per command group
-  tui/            [planned] app state, views, keymaps, terminal setup/teardown
-  rex/            [planned] managed Lua config for Rex
+  output.rs       table, JSON, NDJSON, TSV, and quiet renderers
+  cmd/            one module per command group (projects, captains, threads, issues, reviews, usage, rex, tui)
+  tui/            capy attach + capy tui Mission Control (Captains, Inbox, View 3 Overview, inline images)
+  rex/            managed Lua config installer/status for Rex
 ```
 
 ## Key decisions
@@ -142,7 +147,7 @@ sequenceDiagram
     API-->>Caller: confirmed Thread (Idle / NeedsYou / Failed / Archived)
 ```
 
-## TUI event loop (planned)
+## TUI event loop
 
 The TUI is an Elm Architecture (TEA) loop: input and stream frames become
 messages, the reducer produces state, and the view renders it. Rendering is
