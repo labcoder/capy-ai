@@ -32,3 +32,11 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+      - name: Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Release script tests
+        run: node --test scripts/release/*.test.mjs
