@@ -66,8 +66,10 @@ crates/capy-api/src/
     connection.rs EventStream (Last-Event-ID resume, 429/503 backoff) and wait_for_run_completion
 
 crates/capy-cli/src/
+  lib.rs          public library surface (term protocols & guards)
   main.rs         entry point
   cli.rs          clap definitions
+  term/           OSC 7501/7577/8/52, sanitization, capability probes, TerminalGuard
   output/         [planned] table, JSON, TSV, and quiet renderers
   commands/       [planned] one module per command group
   tui/            [planned] app state, views, keymaps, terminal setup/teardown
@@ -100,7 +102,8 @@ snapshots on demand. This is the difference between a calm app and a `429` storm
 **Open terminal protocols.** Rather than a private integration, `capy` speaks
 protocols any terminal can adopt: OSC 7501 (program status), OSC 7577 (program
 resume), and OSC 8 (hyperlinks). Rex support builds on those, so users of other
-terminals lose nothing but the installer.
+terminals lose nothing but the installer. See [Terminal protocols](protocols.md)
+for wire formats, sanitization rules, and panic-safe teardown.
 
 **Lenient parsing.** Capy's API evolves; response models tolerate unknown fields
 and unknown enum variants instead of failing, and every enum carries an
