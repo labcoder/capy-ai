@@ -97,6 +97,19 @@ Optional (`capy` works in any terminal without it); live Rex Mac/iOS
 verification is pending. See the [Rex integration guide](rex.md) for shortcuts,
 `setup()` options, remote Rex Server `--print`, and `rex terminfo setup`.
 
+## Platform & Terminal Compatibility
+
+| Environment / Terminal | Color & Layout | Keyboard & Focus | External Links (`o`) & Inline Images |
+| --- | --- | --- | --- |
+| **macOS** (Ghostty, Kitty, WezTerm, Alacritty, Rex, Terminal.app) | TrueColor (256-color in Terminal.app) | Kitty flags pushed where supported; graceful fallback elsewhere | `open`; Kitty Graphics on Kitty / Ghostty / Rex, half-blocks elsewhere |
+| **Linux** (Ghostty, Kitty, WezTerm, Alacritty, Rex) | TrueColor via `COLORTERM` / terminal env | Kitty flags pushed where supported; graceful fallback elsewhere | `xdg-open`; Kitty Graphics on Kitty / Ghostty / Rex, half-blocks elsewhere |
+| **WSL** (Windows Terminal / WSLg) | TrueColor via `WT_SESSION` / `COLORTERM` | Works in Windows Terminal ConPTY | `wslview` → `rundll32.exe` (interop) → `xdg-open` (safe for `&` queries) |
+| **Windows (native)** — Windows Terminal / PowerShell | TrueColor via `WT_SESSION` / `ConEmuANSI` / `TERM_PROGRAM` | Graceful no-op when Kitty keyboard is unsupported | `rundll32.exe url.dll,FileProtocolHandler` (no `cmd.exe` shell parsing) |
+| **Windows (native)** — legacy `cmd.exe` / `conhost.exe` | Ansi16 / basic console | Degrades cleanly when Kitty/focus/paste modes return `Unsupported` | `rundll32.exe url.dll,FileProtocolHandler`; half-blocks / text fallback |
+| **tmux / SSH** | Preserves detected color depth | Optional modes degrade cleanly; pass `--no-osc` if needed | Half-block image previews inside tmux (`kitty_graphics` disabled) |
+
+Config paths resolve via `CAPY_CONFIG` → `XDG_CONFIG_HOME/capy/config.toml` → `~/.config/capy/config.toml` (Unix/WSL) or `%APPDATA%\capy\config.toml` (native Windows).
+
 ## Getting help
 
 ```sh
