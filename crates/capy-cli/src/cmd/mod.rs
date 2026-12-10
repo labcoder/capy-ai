@@ -5,12 +5,15 @@ pub mod auth;
 pub mod captains;
 pub mod config;
 pub mod doctor;
+pub mod issues;
 pub mod messages;
 pub mod projects;
+pub mod reviews;
 pub mod rex;
 pub mod subagents;
 pub mod threads;
 pub mod tui;
+pub mod usage;
 
 use std::time::Duration;
 
@@ -73,6 +76,7 @@ pub async fn dispatch(args: Args) -> Result<ExitCode, CliError> {
         .await
 }
 
+#[allow(clippy::too_many_lines)]
 async fn dispatch_command(command: Command, out: OutputConfig) -> Result<ExitCode, CliError> {
     match command {
         Command::Tui {
@@ -164,6 +168,27 @@ async fn dispatch_command(command: Command, out: OutputConfig) -> Result<ExitCod
         } => messages::run_tail(&thread_id, until_run, subagents, since, out).await,
         Command::Subagents { command } => subagents::run(command, out).await,
         Command::Attachments { command } => attachments::run(command, out).await,
+        Command::Issues { command } => issues::run(command, out).await,
+        Command::Reviews { command } => reviews::run(command, out).await,
+        Command::Usage {
+            command,
+            from,
+            to,
+            by,
+            project,
+        } => {
+            usage::run(
+                usage::UsageCmdParams {
+                    command,
+                    from,
+                    to,
+                    by,
+                    project,
+                },
+                out,
+            )
+            .await
+        }
     }
 }
 
@@ -190,8 +215,49 @@ fn validate_command(command: &Command) -> Result<(), CliError> {
         Command::Messages { limit: Some(0), .. }
         | Command::Threads {
             command: crate::cli::ThreadsCommand::Ls { limit: Some(0), .. },
+        }
+        | Command::Issues {
+            command: crate::cli::IssuesCommand::Ls { limit: Some(0), .. },
         } => {
             return Err(CliError::Usage("--limit must be at least 1".to_owned()));
+        }
+        Command::Issues {
+            command:
+                crate::cli::IssuesCommand::Update {
+                    state: None,
+                    priority: None,
+                    title: None,
+                    add_label,
+                    rm_label,
+                    ..
+                },
+        } if add_label.is_empty() && rm_label.is_empty() => {
+            return Err(CliError::Usage(
+                "specify at least one update flag (--state, --priority, --title, --add-label, --rm-label)"
+                    .to_owned(),
+            ));
+        }
+        Command::Reviews { command } => match command {
+            crate::cli::ReviewsCommand::Start { pr } | crate::cli::ReviewsCommand::Show { pr } => {
+                reviews::parse_pr_ref(pr)?;
+            }
+            crate::cli::ReviewsCommand::Triage {
+                pr, finding_ids, ..
+            } => {
+                reviews::parse_pr_ref(pr)?;
+                reviews::validate_triage_inputs(finding_ids)?;
+            }
+        },
+        Command::Usage {
+            command: Some(crate::cli::UsageCommand::Balance),
+            from,
+            to,
+            by,
+            project,
+        } if from.is_some() || to.is_some() || by.is_some() || project.is_some() => {
+            return Err(CliError::Usage(
+                "--from, --to, --by, and --project cannot be used with 'usage balance'".to_owned(),
+            ));
         }
         Command::Threads {
             command:
