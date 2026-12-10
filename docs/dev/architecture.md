@@ -66,10 +66,13 @@ crates/capy-cli/src/
 
 ## Key decisions
 
-**`ratatui` over `nsh`.** `ratatui` is the mature immediate-mode TUI layer with
-a large widget ecosystem (`ratatui-textarea`, `tui-markdown`, `tachyonfx`), and
-it composes with `crossterm` for terminal setup and input. `nsh` would mean
-writing the widget layer ourselves.
+**`ratatui` over `nsh`.** Both are immediate-mode TUI layers with widgets, so
+the choice came down to cost and control. In our spike, `nsh-platform-tui`
+pulled C dependencies (`onig`, `two-face`) and shipped a 27 MB stripped binary
+against 2.4 MB for `ratatui`, it had no `Viewport::Inline`, and it hardcoded a
+Kitty graphics allowlist that downgraded Rex. `ratatui` also brings the wider
+ecosystem (`ratatui-textarea`, `tui-markdown`, `tachyonfx`) and pairs with
+`crossterm` for terminal setup and input.
 
 **Pure-Rust TLS.** `reqwest` runs with `rustls` + `ring` so builds need no
 OpenSSL, no `pkg-config`, and no C toolchain beyond `cc`. Do not switch to
@@ -95,7 +98,7 @@ and unknown enum variants instead of failing, and every enum carries an
 
 ## TUI event loop (planned)
 
-The TUI is a The Elm Architecture loop: input and stream frames become
+The TUI is an Elm Architecture (TEA) loop: input and stream frames become
 messages, the reducer produces state, and the view renders it. Rendering is
 coalesced — a redraw happens on state change, never per raw token.
 

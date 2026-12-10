@@ -30,8 +30,8 @@ Once the first release ships:
 capy auth login                 # store an API key in ~/.config/capy/config.toml
 capy projects ls                # see what you have access to
 capy threads ls --needs-you     # what is waiting on you
-capy send REXC-3 "Ship it"      # message a thread
-capy attach REXC-3              # live pane: transcript + composer, one thread
+capy send <THREAD_ID> "Ship it" # message a thread
+capy attach <THREAD_ID>         # live pane: transcript + composer, one thread
 ```
 
 Today the binary only answers `--version` and `--help`.
@@ -50,8 +50,7 @@ capy-ai` keeps working, even though the source lives in `crates/capy-cli`.
 
 ## Developing
 
-Requires the stable toolchain pinned in `rust-toolchain.toml`, with `rustfmt`
-and `clippy` components.
+Requires Rust 1.88+ (stable) with the `rustfmt` and `clippy` components.
 
 ```sh
 cargo build --workspace

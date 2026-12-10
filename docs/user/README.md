@@ -21,7 +21,7 @@ Plus an optional integration:
 
 | Integration | What it is |
 | --- | --- |
-| **`capy rex`** *(planned)* | One-command install of terminal hooks into Rex, Capy's terminal. |
+| **`capy rex`** *(planned)* | One-command install of terminal hooks into Rex ([superlogical.com/rex](https://www.superlogical.com/rex)), a native terminal multiplexer. |
 
 Piped output is plain and stable (TSV or JSON) so `capy` composes with `jq`,
 `fzf`, and scripts. `--json` emits one JSON document; `--quiet` emits canonical
