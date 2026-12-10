@@ -1,0 +1,125 @@
+# Architecture
+
+`capy` is a Cargo workspace with two crates and one rule between them: the
+network client knows nothing about terminals, and the binary owns every byte it
+prints.
+
+> **Status: scaffold.** This page describes the target architecture; only the
+> crate boundary, error types, and CLI entry point exist today.
+
+## Crates
+
+| Crate | Kind | Responsibility |
+| --- | --- | --- |
+| `capy-api` | library | Auth, HTTP requests, response models, pagination, retries, SSE reduction. `reqwest` + `serde`. |
+| `capy-cli` (package `capy-ai`, binary `capy`) | binary | Argument parsing, output formatting, TUI, terminal protocols, `capy rex` file writes. |
+
+```mermaid
+graph TD
+    bin["capy-cli<br/>(binary: capy)"] -->|depends on| api["capy-api<br/>(library)"]
+    bin --> clap["clap (derive)"]
+    bin --> tui["ratatui + crossterm<br/>+ tachyonfx"]
+    api --> reqwest["reqwest<br/>rustls + ring"]
+    api --> serde["serde / serde_json"]
+    api --> error["thiserror"]
+```
+
+The dependency arrow never points the other way: `capy-api` does not link
+`ratatui`, `crossterm`, or `clap`, so it stays usable from scripts, other
+binaries, and tests without a terminal.
+
+## Data flow
+
+```mermaid
+flowchart LR
+    user([terminal]) -->|args| cli[capy-cli<br/>parse + dispatch]
+    cli -->|typed request| client[capy-api<br/>client + models]
+    client -->|HTTPS / SSE| server[(api.capy.ai/api/v1)]
+    server -->|JSON / events| client
+    client -->|typed response| cli
+    cli -->|tables, JSON, TSV, TUI| user
+```
+
+`capy-api` returns typed values only. Choosing between a table, TSV, JSON, or a
+TUI widget is entirely the binary's decision, which keeps the formatting layer
+testable apart from the transport layer.
+
+### Planned module layout
+
+```
+crates/capy-api/src/
+  lib.rs          crate docs, re-exports
+  error.rs        ApiError
+  auth.rs         credential resolution and redaction
+  client.rs       reqwest client, base URL, retry/backoff
+  models/         serde types for projects, captains, threads, messages, files
+  stream.rs       SSE framing, Last-Event-ID resume, turn reduction
+
+crates/capy-cli/src/
+  main.rs         entry point
+  cli.rs          clap definitions
+  output/         table, JSON, TSV, and quiet renderers
+  commands/       one module per command group
+  tui/            app state, views, keymaps, terminal setup/teardown
+  rex/            managed Lua config for Rex
+```
+
+## Key decisions
+
+**`ratatui` over `nsh`.** Both are immediate-mode TUI layers with widgets, so
+the choice came down to cost and control. In our spike, `nsh-platform-tui`
+pulled C dependencies (`onig`, `two-face`) and shipped a 27 MB stripped binary
+against 2.4 MB for `ratatui`, it had no `Viewport::Inline`, and it hardcoded a
+Kitty graphics allowlist that downgraded Rex. `ratatui` also brings the wider
+ecosystem (`ratatui-textarea`, `tui-markdown`, `tachyonfx`) and pairs with
+`crossterm` for terminal setup and input.
+
+**Pure-Rust TLS.** `reqwest` runs with `rustls` + `ring` so builds need no
+OpenSSL, no `pkg-config`, and no C toolchain beyond `cc`. Do not switch to
+`aws-lc-rs`, which builds BoringSSL via cmake.
+
+**Zero C dependencies in optional features.** Crates with heavy defaults
+(`ratatui-image`, `tui-markdown`) are pulled in with `default-features = false`
+and only the backends we support, so `cargo install` stays a plain `cc` build.
+
+**One SSE stream per thread, plus one per expanded subagent.** The TUI holds at
+most two open event streams: the focused thread, and the selected subagent only
+while its drawer row is expanded. Everything else refreshes from bounded
+snapshots on demand. This is the difference between a calm app and a `429` storm.
+
+**Open terminal protocols.** Rather than a private integration, `capy` speaks
+protocols any terminal can adopt: OSC 7501 (program status), OSC 7577 (program
+resume), and OSC 8 (hyperlinks). Rex support builds on those, so users of other
+terminals lose nothing but the installer.
+
+**Lenient parsing.** Capy's API evolves; response models tolerate unknown fields
+and unknown enum variants instead of failing, and every enum carries an
+`Unknown` fallback. A new server value must never break a working CLI.
+
+## TUI event loop (planned)
+
+The TUI is an Elm Architecture (TEA) loop: input and stream frames become
+messages, the reducer produces state, and the view renders it. Rendering is
+coalesced — a redraw happens on state change, never per raw token.
+
+```mermaid
+sequenceDiagram
+    participant Term as Terminal (crossterm)
+    participant Loop as Event loop
+    participant Stream as SSE stream worker
+    participant Update as Update (reducer)
+    participant View as View (ratatui)
+
+    Term->>Loop: key event
+    Loop->>Update: Msg::Key(key)
+    Stream->>Loop: stream frame
+    Loop->>Update: Msg::Frame(frame)
+    Update->>Update: mutate App state
+    Update-->>Loop: needs redraw
+    Loop->>View: draw(&state)
+    View-->>Term: terminal buffer diff
+```
+
+Streams run as async tasks and hand frames to the loop over a channel, so a slow
+render never blocks the network and a dropped connection is just another
+message that triggers a reconnect with `Last-Event-ID`.
