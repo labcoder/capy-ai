@@ -76,9 +76,11 @@ require("capy").setup({
 
 ### Safe Program Resume Rules
 
-By default, `setup()` registers two strict allowlisted resume rules with `rex.set`:
-- `resume.trust.capy_attach`: `{ "capy", "attach", rex.match.id }` keeping only `--subagents`, `--reduced-motion`, `--no-mouse`, and `--no-osc`.
-- `resume.trust.capy_tui`: `{ "capy", "tui" }` keeping only `--project`, `--reduced-motion`, `--no-mouse`, and `--no-osc`.
+By default, `setup()` registers two strict allowlisted resume rules with `rex.set` (automatically skipped on older Rex previews that predate `rex.set`/`rex.match`, i.e. earlier than `preview.26`):
+- `resume.trust.capy_attach`: `{ "capy", "attach", rex.match.id }` keeping only `--subagents`, `--reduced-motion`, `--no-mouse`, `--no-osc`, and `--images`.
+- `resume.trust.capy_tui`: `{ "capy", "tui" }` keeping only `--project`, `--reduced-motion`, `--no-mouse`, `--no-osc`, `--images`, and `--view`.
+
+The HUD keybinding is registered only when `rex.bind` exists.
 
 Write commands such as `capy send` and `capy threads new` are never trusted for session restore.
 
