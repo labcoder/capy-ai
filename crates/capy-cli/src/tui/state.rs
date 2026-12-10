@@ -17,6 +17,7 @@ use image::DynamicImage;
 use ratatui::style::Style;
 use ratatui_textarea::TextArea;
 
+use crate::config::UiDensity;
 use crate::term::sanitize::validate_http_url;
 use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
 use crate::tui::keymap::{Focus, KeyAction, map_key};
@@ -175,6 +176,7 @@ pub struct AttachState {
     pub image_mode: ImageMode,
     pub image_config: ImageConfig,
     pub image_cache: ImageCache,
+    pub density: UiDensity,
 }
 
 impl AttachState {
@@ -222,6 +224,7 @@ impl AttachState {
             image_mode: ImageMode::Auto,
             image_config: ImageConfig::for_tests(),
             image_cache: ImageCache::new(),
+            density: UiDensity::Comfortable,
         }
     }
 
@@ -231,6 +234,20 @@ impl AttachState {
         self.image_mode = mode;
         self.image_config = config;
         self
+    }
+
+    /// Configures UI layout density (`comfortable` or `compact`).
+    #[must_use]
+    pub const fn with_density(mut self, density: UiDensity) -> Self {
+        self.density = density;
+        self
+    }
+
+    /// Toggles live UI density between `comfortable` and `compact`.
+    pub fn toggle_density(&mut self) {
+        self.density = self.density.toggle();
+        self.status_toast = Some(format!("Density: {}", self.density.as_str()));
+        self.dirty = true;
     }
 
     /// Cycles runtime inline image mode (`auto` -> `halfblocks` -> `off` -> `auto`).
@@ -630,7 +647,11 @@ fn apply_key_action(state: &mut AttachState, action: KeyAction, effects: &mut Ve
         KeyAction::ConfirmAttachChip => confirm_next_chip(state, effects),
         KeyAction::CancelOrEscape => handle_escape(state, effects),
         KeyAction::ComposerNewline => state.composer.insert_newline(),
-        KeyAction::ComposerSubmit => submit_composer(state, effects),
+        KeyAction::ComposerSubmit => {
+            if !try_backslash_newline(&mut state.composer) {
+                submit_composer(state, effects);
+            }
+        }
         KeyAction::ComposerInput(ev) => {
             state.composer.input(ev);
         }
@@ -684,6 +705,27 @@ fn handle_escape(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
             }
         }
     }
+}
+
+/// Handles trailing-backslash continuation (`\` + `Enter` -> newline),
+/// deleting the backslash immediately before the cursor and inserting a newline.
+pub(crate) fn try_backslash_newline(textarea: &mut TextArea<'_>) -> bool {
+    let cursor = textarea.cursor();
+    let (row, col) = (cursor.0, cursor.1);
+    if col == 0 {
+        return false;
+    }
+    let has_trailing_backslash = textarea
+        .lines()
+        .get(row)
+        .and_then(|line| line.chars().nth(col - 1))
+        == Some('\\');
+    if !has_trailing_backslash {
+        return false;
+    }
+    textarea.delete_char();
+    textarea.insert_newline();
+    true
 }
 
 fn submit_composer(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {

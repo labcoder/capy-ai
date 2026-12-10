@@ -87,6 +87,7 @@ async fn dispatch_command(command: Command, out: OutputConfig) -> Result<ExitCod
             reduced_motion,
             no_mouse,
             images,
+            compact,
         } => {
             tui::run(
                 tui::TuiCmdParams {
@@ -97,6 +98,7 @@ async fn dispatch_command(command: Command, out: OutputConfig) -> Result<ExitCod
                     reduced_motion,
                     no_mouse,
                     images,
+                    compact,
                 },
                 out,
             )
@@ -108,6 +110,7 @@ async fn dispatch_command(command: Command, out: OutputConfig) -> Result<ExitCod
             reduced_motion,
             no_mouse,
             images,
+            compact,
         } => {
             crate::tui::run_attach(
                 crate::tui::AttachParams {
@@ -118,6 +121,7 @@ async fn dispatch_command(command: Command, out: OutputConfig) -> Result<ExitCod
                     images: crate::tui::images::ImageMode::resolve(
                         images.map(crate::cli::ImageModeArg::to_tui),
                     ),
+                    compact,
                 },
                 out,
             )

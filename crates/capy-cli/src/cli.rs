@@ -63,6 +63,9 @@ pub enum Command {
         /// Inline image preview protocol (auto, kitty, halfblocks, or off; also honors `CAPY_IMAGES`).
         #[arg(long, value_enum)]
         images: Option<ImageModeArg>,
+        /// Use compact spacing and full-width transcript layout (overrides `[ui] density`).
+        #[arg(long)]
+        compact: bool,
     },
 
     /// Open an interactive live TUI pane for a single thread.
@@ -81,6 +84,9 @@ pub enum Command {
         /// Inline image preview protocol (auto, kitty, halfblocks, or off; also honors `CAPY_IMAGES`).
         #[arg(long, value_enum)]
         images: Option<ImageModeArg>,
+        /// Use compact spacing and full-width transcript layout (overrides `[ui] density`).
+        #[arg(long)]
+        compact: bool,
     },
 
     /// Authenticate and manage stored API credentials.

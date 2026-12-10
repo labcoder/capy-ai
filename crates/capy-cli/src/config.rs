@@ -21,6 +21,69 @@ pub const ENV_API_BASE_URL: &str = "CAPY_API_BASE_URL";
 /// Environment variable overriding the default project selector.
 pub const ENV_PROJECT: &str = "CAPY_PROJECT";
 
+/// Layout density for `capy attach` and `capy tui`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UiDensity {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl UiDensity {
+    /// Canonical lowercase label for config, CLI output, and toasts.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Comfortable => "comfortable",
+            Self::Compact => "compact",
+        }
+    }
+
+    /// Flips between `Comfortable` and `Compact`.
+    #[must_use]
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Comfortable => Self::Compact,
+            Self::Compact => Self::Comfortable,
+        }
+    }
+
+    /// Strict parser used by `capy config set`.
+    pub fn parse_strict(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "comfortable" => Some(Self::Comfortable),
+            "compact" => Some(Self::Compact),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for UiDensity {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = Option::<String>::deserialize(deserializer).unwrap_or(None);
+        Ok(match raw.as_deref().map(str::trim) {
+            Some(s) if s.eq_ignore_ascii_case("compact") => Self::Compact,
+            _ => Self::Comfortable,
+        })
+    }
+}
+
+/// Persistent `[ui]` preferences stored in config.toml.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiConfig {
+    #[serde(default)]
+    pub density: UiDensity,
+}
+
+impl UiConfig {
+    const fn is_default(&self) -> bool {
+        matches!(self.density, UiDensity::Comfortable)
+    }
+}
+
 /// Persistent user configuration stored in config.toml.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Config {
@@ -30,6 +93,8 @@ pub struct Config {
     pub default_project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "UiConfig::is_default")]
+    pub ui: UiConfig,
 }
 
 /// Source that supplied the active API key.
@@ -476,6 +541,7 @@ mod tests {
             api_key: Some("capy_secret_value".to_owned()),
             default_project: Some("REXC".to_owned()),
             base_url: None,
+            ui: UiConfig::default(),
         };
         cfg.save_atomic(&path).expect("atomic save");
         let loaded = Config::load(&path).expect("load saved");
@@ -493,6 +559,9 @@ mod tests {
             api_key: Some("capy_secret_rotated".to_owned()),
             default_project: Some("SBX".to_owned()),
             base_url: Some("https://staging.capy.ai/api/v1".to_owned()),
+            ui: UiConfig {
+                density: UiDensity::Compact,
+            },
         };
         updated.save_atomic(&path).expect("atomic overwrite");
         let reloaded = Config::load(&path).expect("load overwritten");
@@ -529,5 +598,39 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_density_persists_and_falls_back_leniently() {
+        let compact: Config = toml::from_str(
+            r#"[ui]
+density = "compact"
+"#,
+        )
+        .expect("parse");
+        assert_eq!(compact.ui.density, UiDensity::Compact);
+
+        let comfortable: Config = toml::from_str(
+            r#"[ui]
+density = "COMFORTABLE"
+"#,
+        )
+        .expect("parse");
+        assert_eq!(comfortable.ui.density, UiDensity::Comfortable);
+
+        let unknown: Config = toml::from_str(
+            r#"[ui]
+density = "ultra-wide"
+"#,
+        )
+        .expect("parse");
+        assert_eq!(unknown.ui.density, UiDensity::Comfortable);
+
+        let omitted: Config = toml::from_str(
+            r#"default_project = "REXC"
+"#,
+        )
+        .expect("parse");
+        assert_eq!(omitted.ui.density, UiDensity::Comfortable);
     }
 }

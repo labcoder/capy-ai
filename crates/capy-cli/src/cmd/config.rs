@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::cli::ConfigCommand;
 use crate::config::{
-    Config, ENV_API_KEY, config_path, non_empty_env, resolve_base_url, validate_base_url,
+    Config, ENV_API_KEY, UiDensity, config_path, non_empty_env, resolve_base_url, validate_base_url,
 };
 use crate::exit::{CliError, ExitCode};
 use crate::output::OutputConfig;
@@ -58,12 +58,14 @@ fn show(out: OutputConfig) -> Result<ExitCode, CliError> {
             api_key: Option<String>,
             default_project: Option<String>,
             base_url: String,
+            ui_density: String,
         }
         out.print_json(&EffectiveConfig {
             config_path: path.display().to_string(),
             api_key: redacted_key,
             default_project: cfg.default_project,
             base_url: effective_base_url,
+            ui_density: cfg.ui.density.as_str().to_owned(),
         })?;
     } else if out.is_quiet() {
         out.print_ids([path.display().to_string()])?;
@@ -79,6 +81,7 @@ fn show(out: OutputConfig) -> Result<ExitCode, CliError> {
                 cfg.default_project.unwrap_or_else(|| "(unset)".to_owned()),
             ),
             ("base_url", effective_base_url),
+            ("ui.density", cfg.ui.density.as_str().to_owned()),
         ])?;
     }
 
@@ -109,9 +112,20 @@ fn set(key: &str, value: &str, out: OutputConfig) -> Result<ExitCode, CliError> 
                 Some(validate_base_url(trimmed)?)
             };
         }
+        "ui.density" | "ui_density" | "density" => {
+            cfg.ui.density = if trimmed.is_empty() {
+                UiDensity::Comfortable
+            } else {
+                UiDensity::parse_strict(trimmed).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "invalid ui.density '{trimmed}'; expected 'comfortable' or 'compact'"
+                    ))
+                })?
+            };
+        }
         other => {
             return Err(CliError::Usage(format!(
-                "unknown config key '{other}'; supported keys: default_project, base_url"
+                "unknown config key '{other}'; supported keys: default_project, base_url, ui.density"
             )));
         }
     }

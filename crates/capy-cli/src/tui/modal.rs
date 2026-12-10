@@ -21,6 +21,7 @@ pub enum PaletteCommand {
     CycleDelivery,
     OpenModelPicker,
     ToggleToolCalls,
+    ToggleDensity,
     CycleImageMode,
     ToggleMouseCapture,
     OpenExternalUrl,
@@ -38,6 +39,7 @@ impl PaletteCommand {
         Self::CycleDelivery,
         Self::OpenModelPicker,
         Self::ToggleToolCalls,
+        Self::ToggleDensity,
         Self::CycleImageMode,
         Self::ToggleMouseCapture,
         Self::OpenExternalUrl,
@@ -55,6 +57,7 @@ impl PaletteCommand {
             Self::CycleDelivery => "Cycle delivery mode (steer / interrupt / queue)",
             Self::OpenModelPicker => "Switch model",
             Self::ToggleToolCalls => "Toggle expanded tool-call details",
+            Self::ToggleDensity => "Toggle density (comfortable / compact)",
             Self::CycleImageMode => "Cycle inline image mode (auto / halfblocks / off)",
             Self::ToggleMouseCapture => "Toggle mouse capture (native copy)",
             Self::OpenExternalUrl => "Open thread in capy.ai",
@@ -77,7 +80,7 @@ impl PaletteCommand {
             Self::ToggleMouseCapture => "Alt+X",
             Self::OpenExternalUrl => "o",
             Self::RefreshAll => "r",
-            Self::InterruptRun => "",
+            Self::ToggleDensity | Self::InterruptRun => "",
             Self::ShowHelp => "?",
             Self::Quit => "q",
         }
@@ -208,6 +211,7 @@ fn execute_palette_command(
         PaletteCommand::ToggleToolCalls => {
             state.apply_key_action(KeyAction::ToggleToolCalls, effects);
         }
+        PaletteCommand::ToggleDensity => state.toggle_density(),
         PaletteCommand::CycleImageMode => {
             state.apply_key_action(KeyAction::CycleImageMode, effects);
         }

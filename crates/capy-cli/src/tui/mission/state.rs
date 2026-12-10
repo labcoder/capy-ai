@@ -14,6 +14,7 @@ use image::DynamicImage;
 use ratatui::style::Style;
 use ratatui_textarea::TextArea;
 
+use crate::config::UiDensity;
 use crate::term::osc7501::{BlockedKind, StatusRecord};
 use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
 use crate::tui::keymap::Focus;
@@ -256,6 +257,7 @@ pub struct MissionState {
     pub dirty: bool,
     pub image_mode: ImageMode,
     pub image_config: ImageConfig,
+    pub density: UiDensity,
 }
 
 impl MissionState {
@@ -290,6 +292,7 @@ impl MissionState {
             dirty: true,
             image_mode: ImageMode::Auto,
             image_config: ImageConfig::for_tests(),
+            density: UiDensity::Comfortable,
         }
     }
 
@@ -303,6 +306,26 @@ impl MissionState {
             chat.image_config = config;
         }
         self
+    }
+
+    /// Configures UI layout density (`comfortable` or `compact`).
+    #[must_use]
+    pub fn with_density(mut self, density: UiDensity) -> Self {
+        self.density = density;
+        if let Some(chat) = &mut self.chat {
+            chat.density = density;
+        }
+        self
+    }
+
+    /// Toggles live UI density between `comfortable` and `compact`.
+    pub fn toggle_density(&mut self) {
+        self.density = self.density.toggle();
+        if let Some(chat) = &mut self.chat {
+            chat.density = self.density;
+        }
+        self.status_toast = Some(format!("Density: {}", self.density.as_str()));
+        self.dirty = true;
     }
 
     /// Cycles runtime inline image preview mode (`auto` -> `halfblocks` -> `off` -> `auto`).
@@ -400,6 +423,7 @@ impl MissionState {
         next_chat.image_mode = self.image_mode;
         next_chat.image_config = self.image_config;
         next_chat.image_cache = prev_image_cache;
+        next_chat.density = self.density;
         for m in prev_models {
             next_chat.record_known_model(Some(&m));
         }

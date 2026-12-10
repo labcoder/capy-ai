@@ -26,4 +26,5 @@ pub struct AttachParams {
     pub reduced_motion: bool,
     pub no_mouse: bool,
     pub images: images::ImageMode,
+    pub compact: bool,
 }
