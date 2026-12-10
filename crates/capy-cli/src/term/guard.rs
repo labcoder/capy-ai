@@ -163,13 +163,14 @@ impl Drop for TerminalGuard {
     }
 }
 
-/// Writes the exact terminal-mode teardown escape sequences for `options` to `writer`
-/// (without toggling OS raw mode), enabling deterministic verification in tests.
+/// Writes the exact ANSI terminal-mode teardown escape sequences for `options` to
+/// `writer` (without toggling OS raw mode or calling `WinAPI` console handles),
+/// enabling deterministic verification in tests across all platforms.
 pub fn write_restore_sequences(
     writer: &mut impl Write,
     options: TerminalGuardOptions,
 ) -> io::Result<()> {
-    write_disable_sequences(writer, ActiveModes::from_options(options))
+    write_ansi_disable_sequences(writer, ActiveModes::from_options(options))
 }
 
 fn install_panic_hook() {
@@ -190,7 +191,7 @@ fn install_panic_hook() {
 }
 
 fn restore_modes(writer: &mut impl Write, modes: ActiveModes) -> io::Result<()> {
-    let seq_res = write_disable_sequences(writer, modes);
+    let seq_res = execute_disable_sequences(writer, modes);
     let raw_res = if modes.raw_mode {
         disable_raw_mode()
     } else {
@@ -199,22 +200,59 @@ fn restore_modes(writer: &mut impl Write, modes: ActiveModes) -> io::Result<()> 
     seq_res.and(raw_res)
 }
 
-fn write_disable_sequences(writer: &mut impl Write, modes: ActiveModes) -> io::Result<()> {
+fn execute_disable_sequences(writer: &mut impl Write, modes: ActiveModes) -> io::Result<()> {
+    let mut first_err: Option<io::Error> = None;
+    let mut record = |res: io::Result<()>| {
+        if let Err(err) = res
+            && first_err.is_none()
+        {
+            first_err = Some(err);
+        }
+    };
+
     if modes.kitty_keyboard {
-        execute!(writer, PopKeyboardEnhancementFlags)?;
+        record(execute!(writer, PopKeyboardEnhancementFlags));
     }
     if modes.focus_change {
-        execute!(writer, DisableFocusChange)?;
+        record(execute!(writer, DisableFocusChange));
     }
     if modes.bracketed_paste {
-        execute!(writer, DisableBracketedPaste)?;
+        record(execute!(writer, DisableBracketedPaste));
     }
     if modes.mouse_capture {
-        execute!(writer, DisableMouseCapture)?;
+        record(execute!(writer, DisableMouseCapture));
     }
     if modes.alternate_screen {
-        execute!(writer, LeaveAlternateScreen)?;
+        record(execute!(writer, LeaveAlternateScreen));
     }
+    record(writer.flush());
+
+    match first_err {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+fn write_ansi_disable_sequences(writer: &mut impl Write, modes: ActiveModes) -> io::Result<()> {
+    use crossterm::Command as _;
+
+    let mut seq = String::new();
+    if modes.kitty_keyboard {
+        let _ = PopKeyboardEnhancementFlags.write_ansi(&mut seq);
+    }
+    if modes.focus_change {
+        let _ = DisableFocusChange.write_ansi(&mut seq);
+    }
+    if modes.bracketed_paste {
+        let _ = DisableBracketedPaste.write_ansi(&mut seq);
+    }
+    if modes.mouse_capture {
+        let _ = DisableMouseCapture.write_ansi(&mut seq);
+    }
+    if modes.alternate_screen {
+        let _ = LeaveAlternateScreen.write_ansi(&mut seq);
+    }
+    writer.write_all(seq.as_bytes())?;
     writer.flush()
 }
 
@@ -386,7 +424,7 @@ mod tests {
         assert!(!active.kitty_keyboard);
 
         let mut buf = Vec::new();
-        write_disable_sequences(&mut buf, active).unwrap();
+        write_ansi_disable_sequences(&mut buf, active).unwrap();
         let seq = String::from_utf8(buf).unwrap();
 
         assert!(!seq.contains("\x1b[<1u"));
