@@ -144,7 +144,7 @@ fn captain_lenient_deserialization() {
     assert_eq!(captain.name, "Falcon");
     assert_eq!(captain.status, ThreadStatus::Waiting);
     assert_eq!(
-        captain.avatar.kind,
+        captain.avatar.as_ref().expect("avatar present").kind,
         CaptainAvatarKind::Unknown("vector_future".to_owned())
     );
     assert_eq!(captain.crew_count, Some(4));
@@ -356,4 +356,84 @@ fn live_null_crew_count_and_optional_null_fields_deserialize() {
     assert_eq!(msg_with_null_lists.calls, Vec::new());
     assert_eq!(msg_with_null_lists.attachments, Vec::new());
     assert_eq!(msg_with_null_lists.references, Vec::new());
+}
+
+#[test]
+fn captain_avatar_lenient_serde_variants() {
+    let preset_json = r##"{
+        "id": "jam_cap_falcon",
+        "name": "Falcon",
+        "avatar": {
+            "kind": "preset",
+            "value": "falcon",
+            "background": "#AAA344",
+            "image": "https://cdn.capy.ai/avatars/falcon.png",
+            "library": "capy-presets"
+        },
+        "status": "idle",
+        "archived": false,
+        "usage": { "llmCredits": 0, "imageCredits": 0, "vmCredits": 0, "totalCredits": 0 },
+        "createdAt": "2026-12-10T00:00:00Z",
+        "updatedAt": "2026-12-10T05:00:00Z"
+    }"##;
+    let falcon: Captain = serde_json::from_str(preset_json).expect("preset avatar with image");
+    let av = falcon.avatar.expect("falcon avatar");
+    assert_eq!(av.kind, CaptainAvatarKind::Preset);
+    assert_eq!(av.value.as_deref(), Some("falcon"));
+    assert_eq!(av.background.as_deref(), Some("#AAA344"));
+    assert_eq!(
+        av.image.as_deref(),
+        Some("https://cdn.capy.ai/avatars/falcon.png")
+    );
+
+    let emoji_json = r##"{
+        "id": "jam_cap_kumo",
+        "name": "Kumo",
+        "avatar": {
+            "kind": "emoji",
+            "value": "☁️",
+            "background": "#AE69B1"
+        },
+        "status": "working",
+        "archived": false,
+        "usage": { "llmCredits": 0, "imageCredits": 0, "vmCredits": 0, "totalCredits": 0 },
+        "createdAt": "2026-12-10T00:00:00Z",
+        "updatedAt": "2026-12-10T05:00:00Z"
+    }"##;
+    let kumo: Captain = serde_json::from_str(emoji_json).expect("emoji avatar without image");
+    let kav = kumo.avatar.expect("kumo avatar");
+    assert_eq!(kav.kind, CaptainAvatarKind::Emoji);
+    assert_eq!(kav.value.as_deref(), Some("☁️"));
+    assert_eq!(kav.background.as_deref(), Some("#AE69B1"));
+    assert_eq!(kav.image, None);
+
+    let null_avatar_json = r#"{
+        "id": "jam_cap_null",
+        "name": "Unnamed",
+        "avatar": null,
+        "status": "idle",
+        "archived": false,
+        "usage": { "llmCredits": 0, "imageCredits": 0, "vmCredits": 0, "totalCredits": 0 },
+        "createdAt": "2026-12-10T00:00:00Z",
+        "updatedAt": "2026-12-10T05:00:00Z"
+    }"#;
+    let null_cap: Captain = serde_json::from_str(null_avatar_json).expect("null avatar");
+    assert_eq!(null_cap.avatar, None);
+
+    let minimal_avatar_json = r#"{
+        "id": "jam_cap_min",
+        "name": "Min",
+        "avatar": { "kind": "preset" },
+        "status": "idle",
+        "archived": false,
+        "usage": { "llmCredits": 0, "imageCredits": 0, "vmCredits": 0, "totalCredits": 0 },
+        "createdAt": "2026-12-10T00:00:00Z",
+        "updatedAt": "2026-12-10T05:00:00Z"
+    }"#;
+    let min_cap: Captain = serde_json::from_str(minimal_avatar_json).expect("minimal avatar");
+    let mav = min_cap.avatar.expect("minimal avatar present");
+    assert_eq!(mav.kind, CaptainAvatarKind::Preset);
+    assert_eq!(mav.value, None);
+    assert_eq!(mav.background, None);
+    assert_eq!(mav.image, None);
 }

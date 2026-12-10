@@ -40,8 +40,8 @@ fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
 fn sample_avatar() -> CaptainAvatar {
     CaptainAvatar {
         kind: CaptainAvatarKind::Preset,
-        value: "falcon".to_owned(),
-        background: "#112233".to_owned(),
+        value: Some("falcon".to_owned()),
+        background: Some("#112233".to_owned()),
         image: None,
         library: None,
     }
@@ -77,7 +77,7 @@ fn sample_captain(
     Captain {
         id: id.to_owned(),
         name: name.to_owned(),
-        avatar: sample_avatar(),
+        avatar: Some(sample_avatar()),
         description: Some("Leads the crew".to_owned()),
         project_id: Some("proj_rexc".to_owned()),
         author_id: None,
@@ -155,7 +155,7 @@ fn sample_thread(
         captain: captain.map(|(cid, cname)| ThreadCaptain {
             jam_id: cid.to_owned(),
             name: cname.to_owned(),
-            avatar: sample_avatar(),
+            avatar: Some(sample_avatar()),
         }),
         crew_count: None,
         member: true,
@@ -1673,5 +1673,185 @@ fn mission_mouse_hit_testing_tabs_sidebar_glyph_composer_inbox_slash_and_models(
             .as_ref()
             .and_then(|c| c.selected_model.as_deref()),
         Some("google/gemini-4-hydrogen")
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn splash_dismisses_on_any_key_or_click_and_slash_theme_splash_work() {
+    use capy_ai::config::{ENV_NO_SPLASH, ThemePreset, resolve_splash_with_env};
+    use capy_ai::tui::dither::SPLASH_DURATION_MS;
+
+    assert!(resolve_splash_with_env(false, true, true, |_| None));
+    assert!(!resolve_splash_with_env(true, true, true, |_| None));
+    assert!(!resolve_splash_with_env(false, true, true, |k| {
+        (k == ENV_NO_SPLASH).then(|| "1".to_owned())
+    }));
+
+    let mut falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        0,
+        0,
+    );
+    falcon.avatar = Some(CaptainAvatar {
+        kind: CaptainAvatarKind::Preset,
+        value: Some("falcon".to_owned()),
+        background: Some("#AAA344".to_owned()),
+        image: Some("https://cdn.capy.ai/avatars/falcon.png".to_owned()),
+        library: None,
+    });
+    let mut kumo = sample_captain("jam_cap_kumo", "Kumo", ThreadStatus::Idle, false, 0, 0);
+    kumo.avatar = Some(CaptainAvatar {
+        kind: CaptainAvatarKind::Emoji,
+        value: Some("☁️".to_owned()),
+        background: Some("#AE69B1".to_owned()),
+        image: None,
+        library: None,
+    });
+
+    let mut state =
+        MissionState::new(MissionView::Captains, Some("REXC".to_owned()), true).with_splash(true);
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon, kumo],
+            threads: vec![],
+        },
+    );
+    state.activate_thread("jam_cap_falcon", &mut Vec::new());
+
+    // Splash renders Capy wordmark, version, and Braille dither art while active.
+    let (splash_screen, _) = render_text(&mut state, 80, 24);
+    assert!(
+        splash_screen.contains("capy") && splash_screen.contains(env!("CARGO_PKG_VERSION")),
+        "splash screen missing wordmark/version:\n{splash_screen}"
+    );
+    assert!(
+        splash_screen
+            .chars()
+            .any(|c| ('\u{2801}'..='\u{28FF}').contains(&c)),
+        "splash screen missing Braille dither fabric/emblem"
+    );
+
+    // Pressing any key (even 'q') dismisses the splash immediately without quitting.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('q'), KeyModifiers::NONE)),
+    );
+    assert!(!state.splash.active);
+    assert!(!state.should_quit);
+
+    // Main screen renders Captain avatar badges ([F] and ☁️).
+    let (main_screen, _) = render_text(&mut state, 100, 24);
+    assert!(main_screen.contains("[F]"), "{main_screen}");
+    assert!(main_screen.contains("☁️"), "{main_screen}");
+
+    // Trigger /splash from composer, then verify mouse click dismisses it.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    for ch in "/splash".chars() {
+        let _ = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(state.splash.active);
+    let _ = reduce(&mut state, MissionAction::Mouse(mouse_click(10, 10)));
+    assert!(!state.splash.active);
+
+    // Trigger /splash again and verify Tick auto-dismisses at >= SPLASH_DURATION_MS.
+    state.trigger_splash();
+    assert!(state.splash.active);
+    let ticks = (SPLASH_DURATION_MS / 125) + 1;
+    for _ in 0..ticks {
+        let _ = reduce(&mut state, MissionAction::Tick);
+    }
+    assert!(!state.splash.active);
+
+    // /theme tokyo-night switches theme preset live.
+    for ch in "/theme tokyo-night".chars() {
+        let _ = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.theme_preset, ThemePreset::TokyoNight);
+    assert_eq!(
+        state.chat.as_ref().map(|c| c.theme_preset),
+        Some(ThemePreset::TokyoNight)
+    );
+
+    // Open Digest on Falcon -> requests avatar image download and renders Bayer-dithered avatar
+    // cleanly while respecting excluded_rects when modal occludes.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('d'), KeyModifiers::NONE)),
+    );
+    assert!(state.digest.open);
+    let theme = Theme::with_preset(true, ColorSupport::TrueColor, state.theme_preset);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(110, 26)).expect("test term");
+    let mut regions = view::MissionFrameRegions::default();
+    term.draw(|f| {
+        regions = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw digest requesting avatar");
+    let (avatar_key, avatar_url) = regions
+        .avatar_image_request
+        .clone()
+        .expect("digest must lazily request Falcon avatar.image");
+    assert_eq!(avatar_url, "https://cdn.capy.ai/avatars/falcon.png");
+
+    let mut avatar_img = image::RgbaImage::new(16, 16);
+    for px in avatar_img.pixels_mut() {
+        *px = image::Rgba([170, 163, 68, 255]);
+    }
+    let _ = reduce(
+        &mut state,
+        MissionAction::AvatarImageLoaded {
+            key: avatar_key,
+            image: std::sync::Arc::new(image::DynamicImage::ImageRgba8(avatar_img)),
+        },
+    );
+    state.image_mode = ImageMode::Dither;
+    term.draw(|f| {
+        regions = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw digest with dithered avatar");
+    assert_eq!(regions.excluded_rects.len(), 1);
+
+    // Open Command Palette -> occludes avatar rect and excludes it.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+    );
+    term.draw(|f| {
+        regions = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw digest occluded by palette");
+    let modal_rect = state.layout.modal_area;
+    assert!(
+        regions
+            .excluded_rects
+            .iter()
+            .all(|r| !r.intersects(modal_rect)),
+        "avatar rect must not intersect occluding modal"
     );
 }
