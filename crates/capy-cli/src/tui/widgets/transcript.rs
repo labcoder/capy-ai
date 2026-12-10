@@ -1,0 +1,618 @@
+//! Scrollable Markdown transcript, streaming blockquote rail, tool pills, and honest ask banner.
+
+use capy_api::models::{Message, MessageSource, Thread, ThreadAskKind};
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use tui_markdown::{Options, from_str_with_options};
+
+use crate::output::format_bytes;
+use crate::term::osc8::LinkSpan;
+use crate::term::sanitize::{sanitize_single_line, validate_http_url};
+use crate::tui::keymap::Focus;
+use crate::tui::state::{AskReplyState, AttachState};
+use crate::tui::theme::Theme;
+
+const BRAILLE_SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+pub struct TranscriptRenderOutput {
+    pub streaming_rail: Option<Rect>,
+    pub links: Vec<LinkSpan>,
+    pub viewport_height: u16,
+    pub max_scroll: u16,
+}
+
+struct RenderedRow {
+    line: Line<'static>,
+    is_streaming_rail: bool,
+}
+
+pub fn render(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AttachState,
+    theme: Theme,
+    reduced_motion: bool,
+) -> TranscriptRenderOutput {
+    let mut links = Vec::new();
+    let show_banner = should_show_ask_banner(state);
+
+    let (banner_area, list_area) = if show_banner && area.height >= 6 {
+        let split = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(3), Constraint::Min(3)])
+            .split(area);
+        (Some(split[0]), split[1])
+    } else {
+        (None, area)
+    };
+
+    if let Some(b_area) = banner_area {
+        render_ask_banner(frame, b_area, state, theme, &mut links);
+    }
+
+    let title = match state.focused_subagent() {
+        Some(sa) => format!(" Subagent {} ", sanitize_single_line(&sa.subagent_path)),
+        None => " Transcript ".to_owned(),
+    };
+
+    let focused = state.focus == Focus::Transcript;
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(theme.border(focused))
+        .title(Span::styled(title, theme.border(focused)));
+
+    let inner = block.inner(list_area);
+    frame.render_widget(block, list_area);
+
+    if inner.width == 0 || inner.height == 0 {
+        return TranscriptRenderOutput {
+            streaming_rail: None,
+            links,
+            viewport_height: 0,
+            max_scroll: 0,
+        };
+    }
+
+    let rows = build_transcript_rows(state, theme, inner.width, reduced_motion);
+    let total_lines = u16::try_from(rows.len()).unwrap_or(u16::MAX);
+    let max_scroll = total_lines.saturating_sub(inner.height);
+    let clamped_offset = if state.follow {
+        0
+    } else {
+        state.scroll_offset.min(max_scroll)
+    };
+    let start_idx = usize::from(max_scroll.saturating_sub(clamped_offset));
+    let end_idx = (start_idx + usize::from(inner.height)).min(rows.len());
+
+    let mut visible_lines = Vec::with_capacity(end_idx.saturating_sub(start_idx));
+    let mut rail_first_y: Option<u16> = None;
+    let mut rail_last_y: Option<u16> = None;
+
+    for (row_offset, row) in rows[start_idx..end_idx].iter().enumerate() {
+        let screen_y = inner
+            .y
+            .saturating_add(u16::try_from(row_offset).unwrap_or(0));
+        if row.is_streaming_rail {
+            rail_first_y.get_or_insert(screen_y);
+            rail_last_y = Some(screen_y);
+        }
+        extract_line_links(&row.line, inner.x, screen_y, inner.width, &mut links);
+        visible_lines.push(row.line.clone());
+    }
+
+    frame.render_widget(Paragraph::new(visible_lines), inner);
+
+    let streaming_rail = match (rail_first_y, rail_last_y) {
+        (Some(top), Some(bottom)) => Some(Rect::new(
+            inner.x,
+            top,
+            1,
+            bottom.saturating_sub(top).saturating_add(1),
+        )),
+        _ => None,
+    };
+
+    TranscriptRenderOutput {
+        streaming_rail,
+        links,
+        viewport_height: inner.height,
+        max_scroll,
+    }
+}
+
+fn should_show_ask_banner(state: &AttachState) -> bool {
+    state.ask_reply_state == AskReplyState::RefreshingAfterReply
+        || state.thread.as_ref().is_some_and(|t| t.needs_you)
+}
+
+fn render_ask_banner(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AttachState,
+    theme: Theme,
+    links: &mut Vec<LinkSpan>,
+) {
+    if state.ask_reply_state == AskReplyState::RefreshingAfterReply {
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(theme.accent_style())
+            .title(Span::styled(" Needs You ", theme.accent_style()));
+        let line = Line::from(vec![
+            Span::styled("● ", theme.accent_style()),
+            Span::styled("Reply sent — refreshing…", theme.text()),
+        ]);
+        frame.render_widget(Paragraph::new(line).block(block), area);
+        return;
+    }
+
+    let Some(thread) = state.thread.as_ref() else {
+        return;
+    };
+    let (badge, style, is_conversation, body) = describe_ask(thread, theme);
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(style)
+        .title(Span::styled(format!(" {badge} "), style));
+
+    let inner = block.inner(area);
+    let mut spans = vec![Span::styled(body, theme.text())];
+
+    if is_conversation {
+        spans.push(Span::styled("  [i to reply]", theme.dim()));
+    } else {
+        let open_label = "Open in capy.ai [o]";
+        spans.push(Span::raw("  "));
+        let prefix_width: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        spans.push(Span::styled(open_label, theme.link()));
+
+        if inner.width > 0
+            && inner.height > 0
+            && let Ok(prefix_u16) = u16::try_from(prefix_width)
+            && prefix_u16 < inner.width
+        {
+            let link_x = inner.x.saturating_add(prefix_u16);
+            let avail = inner.width.saturating_sub(prefix_u16);
+            let link_w = u16::try_from(open_label.chars().count())
+                .unwrap_or(0)
+                .min(avail);
+            if link_w > 0
+                && let Ok(span) = LinkSpan::new(link_x, inner.y, link_w, &state.thread_web_url())
+            {
+                links.push(span.with_id("ask-open"));
+            }
+        }
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
+}
+
+fn describe_ask(thread: &Thread, theme: Theme) -> (String, ratatui::style::Style, bool, String) {
+    let Some(ask) = thread.ask.as_ref() else {
+        return (
+            "Needs You".to_owned(),
+            theme.warning(),
+            false,
+            "Waiting for your input".to_owned(),
+        );
+    };
+
+    let (badge, is_conversation, fallback) = match &ask.kind {
+        ThreadAskKind::Conversation => (
+            "Needs Reply".to_owned(),
+            true,
+            "Waiting for your reply in composer".to_owned(),
+        ),
+        ThreadAskKind::Environment => (
+            "Env Gate".to_owned(),
+            false,
+            "Environment variables required".to_owned(),
+        ),
+        ThreadAskKind::Mcp => (
+            "MCP Gate".to_owned(),
+            false,
+            "MCP integration approval required".to_owned(),
+        ),
+        ThreadAskKind::Credits => (
+            "Credits Gate".to_owned(),
+            false,
+            "Credits required to continue".to_owned(),
+        ),
+        ThreadAskKind::Desktop => (
+            "Desktop Gate".to_owned(),
+            false,
+            "Desktop action required".to_owned(),
+        ),
+        ThreadAskKind::Feedback => (
+            "Feedback Gate".to_owned(),
+            false,
+            "Feedback review required".to_owned(),
+        ),
+        ThreadAskKind::Terminal => (
+            "Terminal Gate".to_owned(),
+            false,
+            "Interactive terminal action required".to_owned(),
+        ),
+        ThreadAskKind::Unknown(other) => (
+            format!("Gate ({})", sanitize_single_line(other)),
+            false,
+            "External approval required".to_owned(),
+        ),
+    };
+
+    let text = ask
+        .text
+        .as_deref()
+        .map(sanitize_single_line)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback);
+
+    (badge, theme.ask_style(&ask.kind), is_conversation, text)
+}
+
+fn build_transcript_rows(
+    state: &AttachState,
+    theme: Theme,
+    width: u16,
+    reduced_motion: bool,
+) -> Vec<RenderedRow> {
+    let reducer = state.active_reducer();
+    let mut rows = Vec::new();
+    let max_cols = usize::from(width.max(8));
+
+    if reducer.messages().is_empty()
+        && reducer.assistant_previews().is_empty()
+        && reducer.tool_call_previews().is_empty()
+    {
+        rows.push(RenderedRow {
+            line: Line::from(Span::styled("No messages yet.", theme.dim())),
+            is_streaming_rail: false,
+        });
+        return rows;
+    }
+
+    for msg in reducer.messages() {
+        append_committed_message(&mut rows, msg, state.expand_tools, theme, width, max_cols);
+    }
+
+    let spinner = if reduced_motion {
+        "·"
+    } else {
+        BRAILLE_SPINNER[state.spinner_tick % BRAILLE_SPINNER.len()]
+    };
+
+    for tc in reducer.tool_call_previews() {
+        let name = sanitize_single_line(&tc.name);
+        let summary = sanitize_single_line(&tc.text);
+        let text = if summary.is_empty() {
+            format!("{spinner} {name}")
+        } else {
+            format!(
+                "{spinner} {name} · {}",
+                clip(&summary, max_cols.saturating_sub(name.len() + 6))
+            )
+        };
+        rows.push(RenderedRow {
+            line: Line::from(Span::styled(text, theme.accent_style())),
+            is_streaming_rail: false,
+        });
+    }
+
+    for preview in reducer.assistant_previews() {
+        rows.push(RenderedRow {
+            line: Line::from(vec![
+                Span::styled("▍ ", theme.streaming_rail()),
+                Span::styled("capy", theme.accent_style().add_modifier(Modifier::BOLD)),
+                Span::styled(" streaming", theme.dim()),
+            ]),
+            is_streaming_rail: true,
+        });
+        append_markdown_with_rail(
+            &mut rows,
+            &preview.text,
+            "▍ ",
+            theme.streaming_rail(),
+            true,
+            theme,
+            width,
+        );
+    }
+
+    rows
+}
+
+fn append_committed_message(
+    rows: &mut Vec<RenderedRow>,
+    msg: &Message,
+    expand_tools: bool,
+    theme: Theme,
+    width: u16,
+    max_cols: usize,
+) {
+    match &msg.source {
+        MessageSource::User => {
+            let author = msg
+                .author_name
+                .as_deref()
+                .map(sanitize_single_line)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "you".to_owned());
+            rows.push(RenderedRow {
+                line: Line::from(Span::styled(
+                    author,
+                    theme.text().add_modifier(Modifier::BOLD),
+                )),
+                is_streaming_rail: false,
+            });
+            append_plain_wrapped(
+                &mut *rows,
+                &msg.text,
+                "  ",
+                theme.dim(),
+                theme.text(),
+                max_cols,
+            );
+            append_attachments(rows, msg, theme, max_cols);
+            rows.push(blank_row());
+        }
+        MessageSource::Assistant => {
+            rows.push(RenderedRow {
+                line: Line::from(vec![
+                    Span::styled("│ ", theme.dim()),
+                    Span::styled("capy", theme.text().add_modifier(Modifier::BOLD)),
+                ]),
+                is_streaming_rail: false,
+            });
+            append_markdown_with_rail(rows, &msg.text, "│ ", theme.dim(), false, theme, width);
+            append_attachments(rows, msg, theme, max_cols);
+            rows.push(blank_row());
+        }
+        MessageSource::Tool => {
+            let tool_name = msg
+                .tool
+                .as_deref()
+                .map(sanitize_single_line)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "tool".to_owned());
+            let summary = sanitize_single_line(&msg.text);
+            let pill = if summary.is_empty() {
+                format!("✓ {tool_name}")
+            } else {
+                format!(
+                    "✓ {tool_name} · {}",
+                    clip(&summary, max_cols.saturating_sub(tool_name.len() + 6))
+                )
+            };
+            rows.push(RenderedRow {
+                line: Line::from(Span::styled(pill, theme.dim())),
+                is_streaming_rail: false,
+            });
+            if expand_tools && !msg.text.trim().is_empty() {
+                append_plain_wrapped(rows, &msg.text, "  │ ", theme.dim(), theme.dim(), max_cols);
+            }
+            append_attachments(rows, msg, theme, max_cols);
+        }
+        MessageSource::Unknown(kind) => {
+            let label = sanitize_single_line(kind);
+            rows.push(RenderedRow {
+                line: Line::from(Span::styled(format!("[{label}]"), theme.dim())),
+                is_streaming_rail: false,
+            });
+            append_plain_wrapped(rows, &msg.text, "  ", theme.dim(), theme.text(), max_cols);
+            rows.push(blank_row());
+        }
+    }
+}
+
+fn append_attachments(rows: &mut Vec<RenderedRow>, msg: &Message, theme: Theme, max_cols: usize) {
+    for att in &msg.attachments {
+        let name = sanitize_single_line(&att.file.name);
+        let mime = sanitize_single_line(&att.file.media_type);
+        let size = format_bytes(att.file.size_bytes);
+        let card = format!("  📎 {name} ({size}, {mime})");
+        rows.push(RenderedRow {
+            line: Line::from(Span::styled(clip(&card, max_cols), theme.dim())),
+            is_streaming_rail: false,
+        });
+    }
+}
+
+fn append_markdown_with_rail(
+    rows: &mut Vec<RenderedRow>,
+    raw: &str,
+    rail: &'static str,
+    rail_style: ratatui::style::Style,
+    is_streaming_rail: bool,
+    theme: Theme,
+    width: u16,
+) {
+    let clean = sanitize_multiline(raw);
+    let content_width = width.saturating_sub(2).max(8);
+    let opts = Options::new(theme.markdown_style_sheet()).table_width(content_width);
+    let md_text = from_str_with_options(&clean, &opts);
+
+    let max_content = usize::from(content_width);
+    if md_text.lines.is_empty() {
+        rows.push(RenderedRow {
+            line: Line::from(Span::styled(rail, rail_style)),
+            is_streaming_rail,
+        });
+        return;
+    }
+
+    for line in md_text.lines {
+        let wrapped = wrap_styled_line(&line, max_content);
+        for chunk in wrapped {
+            let mut spans = Vec::with_capacity(chunk.spans.len() + 1);
+            spans.push(Span::styled(rail, rail_style));
+            spans.extend(chunk.spans);
+            rows.push(RenderedRow {
+                line: Line::from(spans),
+                is_streaming_rail,
+            });
+        }
+    }
+}
+
+fn append_plain_wrapped(
+    rows: &mut Vec<RenderedRow>,
+    raw: &str,
+    prefix: &'static str,
+    prefix_style: ratatui::style::Style,
+    body_style: ratatui::style::Style,
+    max_cols: usize,
+) {
+    let clean = sanitize_multiline(raw);
+    let content_cols = max_cols.saturating_sub(prefix.chars().count()).max(8);
+    for raw_line in clean.split('\n') {
+        if raw_line.is_empty() {
+            rows.push(RenderedRow {
+                line: Line::from(Span::styled(prefix, prefix_style)),
+                is_streaming_rail: false,
+            });
+            continue;
+        }
+        for chunk in wrap_str(raw_line, content_cols) {
+            rows.push(RenderedRow {
+                line: Line::from(vec![
+                    Span::styled(prefix, prefix_style),
+                    Span::styled(chunk, body_style),
+                ]),
+                is_streaming_rail: false,
+            });
+        }
+    }
+}
+
+fn wrap_styled_line(line: &Line<'_>, max_cols: usize) -> Vec<Line<'static>> {
+    if line.spans.is_empty() {
+        return vec![Line::default()];
+    }
+    let mut out = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut col = 0usize;
+
+    for span in &line.spans {
+        let style = span.style;
+        let mut buf = String::new();
+        for ch in span.content.chars() {
+            if col >= max_cols {
+                if !buf.is_empty() {
+                    current.push(Span::styled(std::mem::take(&mut buf), style));
+                }
+                out.push(Line::from(std::mem::take(&mut current)));
+                col = 0;
+            }
+            buf.push(ch);
+            col += 1;
+        }
+        if !buf.is_empty() {
+            current.push(Span::styled(buf, style));
+        }
+    }
+
+    if !current.is_empty() || out.is_empty() {
+        out.push(Line::from(current));
+    }
+    out
+}
+
+fn wrap_str(text: &str, max_cols: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut count = 0usize;
+    for ch in text.chars() {
+        if count >= max_cols {
+            out.push(std::mem::take(&mut current));
+            count = 0;
+        }
+        current.push(ch);
+        count += 1;
+    }
+    if !current.is_empty() || out.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+fn extract_line_links(
+    line: &Line<'_>,
+    base_x: u16,
+    y: u16,
+    max_width: u16,
+    links: &mut Vec<LinkSpan>,
+) {
+    let mut col = 0usize;
+    for span in &line.spans {
+        let text = span.content.as_ref();
+        let mut idx = 0usize;
+        while idx < text.len() {
+            let rest = &text[idx..];
+            let next_https = rest.find("https://");
+            let next_http = rest.find("http://");
+            let rel_start = match (next_https, next_http) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            let Some(offset) = rel_start else {
+                break;
+            };
+            let start_byte = idx + offset;
+            let url_slice = &text[start_byte..];
+            let end_rel = url_slice
+                .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\''))
+                .unwrap_or(url_slice.len());
+            let candidate = url_slice[..end_rel].trim_end_matches(['.', ',', ';']);
+            if let Ok(valid) = validate_http_url(candidate) {
+                let char_offset = col + text[..start_byte].chars().count();
+                let char_len = valid.chars().count();
+                if let (Ok(off_u16), Ok(len_u16)) =
+                    (u16::try_from(char_offset), u16::try_from(char_len))
+                    && off_u16 < max_width
+                {
+                    let clamped_w = len_u16.min(max_width.saturating_sub(off_u16));
+                    if clamped_w > 0
+                        && let Ok(link_span) =
+                            LinkSpan::new(base_x.saturating_add(off_u16), y, clamped_w, valid)
+                    {
+                        links.push(link_span);
+                    }
+                }
+            }
+            idx = start_byte + end_rel.max(1);
+        }
+        col += text.chars().count();
+    }
+}
+
+fn sanitize_multiline(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+        .collect()
+}
+
+fn clip(s: &str, max_chars: usize) -> String {
+    if max_chars <= 1 {
+        return String::new();
+    }
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    let mut out: String = s.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn blank_row() -> RenderedRow {
+    RenderedRow {
+        line: Line::default(),
+        is_streaming_rail: false,
+    }
+}

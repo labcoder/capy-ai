@@ -32,6 +32,21 @@ pub struct Args {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open an interactive live TUI pane for a single thread.
+    Attach {
+        /// Target thread ID (jam_...).
+        thread_id: String,
+        /// Start with the subagents drawer expanded.
+        #[arg(long)]
+        subagents: bool,
+        /// Disable tachyonfx transitions and the breathing streaming rail.
+        #[arg(long)]
+        reduced_motion: bool,
+        /// Start with SGR mouse capture released for native text selection.
+        #[arg(long)]
+        no_mouse: bool,
+    },
+
     /// Authenticate and manage stored API credentials.
     Auth {
         #[command(subcommand)]

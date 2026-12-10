@@ -1,0 +1,161 @@
+//! Responsive widget layout and composition for `capy attach`.
+
+mod composer;
+mod header;
+mod modal;
+mod subagents;
+mod transcript;
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use crate::term::osc8::LinkSpan;
+use crate::tui::keymap::Focus;
+use crate::tui::motion::{MotionController, MotionRegions};
+use crate::tui::state::AttachState;
+use crate::tui::theme::Theme;
+
+/// Viewport width below which the subagents drawer stacks vertically (e.g. Rex iOS).
+pub const NARROW_BREAKPOINT: u16 = 80;
+
+/// Metadata produced by one render pass for motion effects, OSC 8 links, and scroll clamping.
+#[derive(Debug, Default)]
+pub struct FrameRegions {
+    pub motion: MotionRegions,
+    pub links: Vec<LinkSpan>,
+    pub viewport_height: u16,
+    pub max_scroll: u16,
+}
+
+/// Renders the entire `capy attach` frame into `frame`.
+pub fn render(
+    frame: &mut Frame<'_>,
+    state: &AttachState,
+    theme: Theme,
+    motion: &MotionController,
+) -> FrameRegions {
+    let area = frame.area();
+    let mut regions = FrameRegions::default();
+    if area.width < 4 || area.height < 5 {
+        return regions;
+    }
+
+    let chip_height = u16::from(!state.pending_chips.is_empty());
+    let composer_lines = u16::try_from(state.composer.lines().len()).unwrap_or(1);
+    let max_composer = (area.height / 3).max(3);
+    let composer_box_height = composer_lines
+        .saturating_add(2)
+        .clamp(3, max_composer.min(6));
+    let composer_total = composer_box_height.saturating_add(chip_height);
+
+    let root = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(composer_total),
+            Constraint::Length(1),
+        ])
+        .split(area);
+
+    header::render(frame, root[0], state, theme);
+
+    let (transcript_area, drawer_area) = split_main_area(root[1], state);
+    if let Some(drawer) = drawer_area {
+        subagents::render(frame, drawer, state, theme);
+        regions.motion.drawer = Some(drawer);
+    }
+
+    let tx_out = transcript::render(
+        frame,
+        transcript_area,
+        state,
+        theme,
+        motion.is_reduced_motion(),
+    );
+    regions.motion.streaming_rail = tx_out.streaming_rail;
+    regions.links.extend(tx_out.links);
+    regions.viewport_height = tx_out.viewport_height;
+    regions.max_scroll = tx_out.max_scroll;
+
+    composer::render(frame, root[2], state, theme, motion.is_reduced_motion());
+    render_footer(frame, root[3], state, theme);
+
+    if let Some(modal_kind) = &state.modal {
+        let modal_rect = modal::render(frame, area, state, modal_kind, theme);
+        regions.motion.backdrop = Some(area);
+        regions.motion.modal = Some(modal_rect);
+    }
+
+    regions
+}
+
+fn split_main_area(main: Rect, state: &AttachState) -> (Rect, Option<Rect>) {
+    if !state.subagents_open {
+        return (main, None);
+    }
+
+    if main.width >= NARROW_BREAKPOINT {
+        let drawer_w = (main.width / 3).clamp(24, 34);
+        let cols = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Min(30), Constraint::Length(drawer_w)])
+            .split(main);
+        (cols[0], Some(cols[1]))
+    } else {
+        let rows_needed = u16::try_from(state.subagents.len())
+            .unwrap_or(0)
+            .saturating_add(3);
+        let drawer_h = rows_needed
+            .clamp(4, 7)
+            .min(main.height.saturating_sub(4).max(3));
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(drawer_h), Constraint::Min(3)])
+            .split(main);
+        (rows[1], Some(rows[0]))
+    }
+}
+
+fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AttachState, theme: Theme) {
+    if let Some(toast) = &state.status_toast {
+        let line = Line::from(vec![
+            Span::styled(" › ", theme.accent_style()),
+            Span::styled(
+                crate::term::sanitize::sanitize_single_line(toast),
+                theme.text(),
+            ),
+        ]);
+        frame.render_widget(Paragraph::new(line), area);
+        return;
+    }
+
+    let hint = if area.width < NARROW_BREAKPOINT {
+        match state.focus {
+            Focus::Composer => " Enter send · S-Enter nl · Alt+D mode · Esc nav",
+            Focus::Transcript => " i compose · j/k scroll · s subagents · ? help · q quit",
+            Focus::Subagents => " j/k move · Enter view · s close · Esc back",
+            Focus::Modal => " ↑/↓ pick · Enter ok · Esc close",
+        }
+    } else {
+        match state.focus {
+            Focus::Composer => {
+                " Enter send · Shift+Enter/Alt+Enter newline · Alt+D delivery · Alt+M model · Alt+X mouse · Esc nav"
+            }
+            Focus::Transcript => {
+                " i/Tab compose · j/k scroll · G follow · s subagents · t tools · o open · Ctrl+P palette · ? help · q quit"
+            }
+            Focus::Subagents => {
+                " j/k select · Enter focus stream · s toggle drawer · i compose · Esc transcript"
+            }
+            Focus::Modal => " ↑/↓ navigate · Enter confirm · Esc close",
+        }
+    };
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(hint, theme.dim()))),
+        area,
+    );
+}

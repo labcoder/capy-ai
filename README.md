@@ -6,11 +6,12 @@ An unofficial CLI and terminal UI for [Capy AI](https://capy.ai), written in Rus
 and crews, read and send thread messages, stream live agent output, and — with
 `capy attach` — sit in a single thread as a live pane next to your editor.
 
-> **Status: v1 core CLI implemented; TUI & Rex installer in progress.** The
-> `capy-api` HTTP/SSE client, terminal protocol layer, and core CLI commands
+> **Status: v1 CLI and `capy attach` live TUI implemented; Rex installer in progress.**
+> The `capy-api` HTTP/SSE client, terminal protocol layer, core CLI commands
 > (`auth`, `config`, `doctor`, `projects`, `captains`, `threads`,
-> `send`, `messages`, `tail`, `subagents`, `attachments`) are
-> implemented. `capy attach`, `capy tui`, and `capy rex` remain planned.
+> `send`, `messages`, `tail`, `subagents`, `attachments`), and the
+> `capy attach` live TUI pane are implemented. `capy tui` (v2 Mission Control)
+> and `capy rex` remain planned.
 
 Not affiliated with Capy. Built because a terminal is a good place to work.
 
@@ -32,7 +33,7 @@ capy projects ls                # see what you have access to
 capy threads ls --needs-you     # what is waiting on you
 capy send <THREAD_ID> "Ship it" # message a thread
 capy tail <THREAD_ID>           # stream live events over SSE
-capy attach <THREAD_ID>         # (planned) live pane: transcript + composer
+capy attach <THREAD_ID>         # live pane: transcript, subagents, composer
 ```
 
 ## Repository layout
@@ -67,8 +68,10 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 - [User guide](docs/user/README.md) — how `capy` works and what each command does.
 - [CLI reference](docs/user/cli.md) — auth, config, commands, piping/JSON/TSV, and exit codes.
+- [Live TUI guide](docs/user/tui.md) — using `capy attach`, focus-modal keybindings, delivery modes, and safe paste attachments.
 - [Architecture](docs/dev/architecture.md) — crate boundaries, data flow, and
   the decisions behind them.
+- [TUI architecture](docs/dev/tui-architecture.md) — TEA loop, 1+1 SSE budget, `tachyonfx` motion, and `Osc8Backend`.
 
 ## License
 

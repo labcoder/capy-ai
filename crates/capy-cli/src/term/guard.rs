@@ -155,6 +155,27 @@ impl TerminalGuard {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(active);
         Ok(Self { _private: () })
     }
+
+    /// Toggles SGR mouse capture at runtime and updates teardown tracking so
+    /// both normal exit and panic hooks restore the terminal cleanly.
+    pub fn set_mouse_capture(&mut self, enabled: bool) -> Result<(), TermError> {
+        let mut stdout = io::stdout();
+        if enabled {
+            execute!(stdout, EnableMouseCapture)?;
+        } else {
+            execute!(stdout, DisableMouseCapture)?;
+        }
+        stdout.flush()?;
+
+        if let Some(modes) = ACTIVE_MODES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            modes.mouse_capture = enabled;
+        }
+        Ok(())
+    }
 }
 
 impl Drop for TerminalGuard {
