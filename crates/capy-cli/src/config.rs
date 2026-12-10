@@ -1,0 +1,438 @@
+//! Configuration persistence, credential resolution, and default-project lookup.
+
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use capy_api::models::Project;
+use capy_api::{API_BASE_URL, ApiKey, CapyClient};
+use serde::{Deserialize, Serialize};
+use url::Url;
+
+use crate::exit::CliError;
+
+/// Environment variable overriding the API key (takes precedence over config.toml).
+pub const ENV_API_KEY: &str = "CAPY_API_KEY";
+/// Environment variable overriding the config file path.
+pub const ENV_CONFIG_PATH: &str = "CAPY_CONFIG";
+/// Environment variable overriding the API base URL.
+pub const ENV_API_BASE_URL: &str = "CAPY_API_BASE_URL";
+/// Environment variable overriding the default project selector.
+pub const ENV_PROJECT: &str = "CAPY_PROJECT";
+
+/// Persistent user configuration stored in config.toml.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+}
+
+/// Source that supplied the active API key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeySource {
+    Env,
+    Config,
+}
+
+impl KeySource {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Env => "env (CAPY_API_KEY)",
+            Self::Config => "config.toml",
+        }
+    }
+}
+
+/// Resolves the config file path: `CAPY_CONFIG` -> `XDG_CONFIG_HOME/capy/config.toml` -> `~/.config/capy/config.toml`.
+pub fn config_path() -> Result<PathBuf, CliError> {
+    if let Some(override_path) = non_empty_env(ENV_CONFIG_PATH) {
+        return Ok(PathBuf::from(override_path));
+    }
+    if let Some(xdg) = non_empty_env("XDG_CONFIG_HOME") {
+        return Ok(PathBuf::from(xdg).join("capy").join("config.toml"));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = non_empty_env("APPDATA") {
+            return Ok(PathBuf::from(appdata).join("capy").join("config.toml"));
+        }
+        if let Some(profile) = non_empty_env("USERPROFILE") {
+            return Ok(PathBuf::from(profile)
+                .join(".config")
+                .join("capy")
+                .join("config.toml"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = non_empty_env("HOME") {
+            return Ok(PathBuf::from(home)
+                .join(".config")
+                .join("capy")
+                .join("config.toml"));
+        }
+    }
+    Err(CliError::Usage(
+        "unable to determine config path; set CAPY_CONFIG or XDG_CONFIG_HOME".to_owned(),
+    ))
+}
+
+impl Config {
+    /// Loads config from path, returning `Config::default()` when the file does not exist.
+    pub fn load(path: &Path) -> Result<Self, CliError> {
+        match fs::read_to_string(path) {
+            Ok(raw) => toml::from_str(&raw).map_err(|err| {
+                CliError::Usage(format!("invalid config file at {}: {err}", path.display()))
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(CliError::Io(err)),
+        }
+    }
+
+    /// Atomically writes this config to path with owner-only permissions (0600 on Unix).
+    pub fn save_atomic(&self, path: &Path) -> Result<(), CliError> {
+        let encoded = toml::to_string_pretty(self)
+            .map_err(|err| CliError::Runtime(format!("failed to serialize config: {err}")))?;
+
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent)?;
+
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config.toml");
+        let tmp_name = format!(
+            ".{file_name}.tmp.{}.{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        );
+        let tmp_path = parent.join(tmp_name);
+
+        let write_result = write_private_file(&tmp_path, encoded.as_bytes());
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+
+        if let Err(err) = fs::rename(&tmp_path, path) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(CliError::Io(err));
+        }
+
+        Ok(())
+    }
+}
+
+fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+
+    let mut file = opts.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+
+    Ok(())
+}
+
+/// Resolves the API key with precedence: `CAPY_API_KEY` -> `config.api_key`.
+pub fn resolve_api_key(config: &Config) -> Result<(ApiKey, KeySource), CliError> {
+    if let Some(raw) = non_empty_env(ENV_API_KEY) {
+        let key = ApiKey::new(raw)?;
+        return Ok((key, KeySource::Env));
+    }
+    if let Some(raw) = config
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let key = ApiKey::new(raw)?;
+        return Ok((key, KeySource::Config));
+    }
+    Err(CliError::Auth(
+        "not authenticated; run 'capy auth login' or set CAPY_API_KEY".to_owned(),
+    ))
+}
+
+/// Resolves the API base URL with precedence: `CAPY_API_BASE_URL` -> `config.base_url` -> default.
+pub fn resolve_base_url(config: &Config) -> String {
+    non_empty_env(ENV_API_BASE_URL)
+        .or_else(|| {
+            config
+                .base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        })
+        .unwrap_or_else(|| API_BASE_URL.to_owned())
+}
+
+/// Validates that a user-supplied base URL uses http or https and includes a host.
+pub fn validate_base_url(raw: &str) -> Result<String, CliError> {
+    let trimmed = raw.trim();
+    let parsed = Url::parse(trimmed)
+        .map_err(|err| CliError::Usage(format!("invalid base_url '{trimmed}': {err}")))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(CliError::Usage(format!(
+            "unsupported base_url scheme '{}' (expected http or https)",
+            parsed.scheme()
+        )));
+    }
+    if !parsed.has_host() || parsed.host_str().is_none_or(str::is_empty) {
+        return Err(CliError::Usage(format!(
+            "invalid base_url '{trimmed}': missing host"
+        )));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Extracts an owner/repo slug from a Git remote URL.
+pub fn parse_github_slug(remote_url: &str) -> Option<String> {
+    let trimmed = remote_url.trim().trim_end_matches('/');
+    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if trimmed.contains("://") {
+        let parsed = Url::parse(trimmed).ok()?;
+        if !matches!(parsed.scheme(), "http" | "https" | "ssh" | "git") {
+            return None;
+        }
+        let path = parsed.path().trim_matches('/');
+        return two_segment_slug(path);
+    }
+
+    let (left, right) = trimmed.split_once(':')?;
+    if left.is_empty() || left.contains('/') {
+        return None;
+    }
+    two_segment_slug(right.trim_matches('/'))
+}
+
+fn two_segment_slug(path: &str) -> Option<String> {
+    let mut parts = path.split('/').filter(|s| !s.is_empty());
+    let owner = parts.next()?;
+    let repo = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(format!("{owner}/{repo}"))
+}
+
+fn git_origin_slug() -> Option<String> {
+    let output = Command::new("git")
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let url = String::from_utf8(output.stdout).ok()?;
+    parse_github_slug(&url)
+}
+
+/// Resolves an explicit project selector (code or id).
+pub async fn resolve_project_explicit(
+    client: &CapyClient,
+    selector: &str,
+) -> Result<Project, CliError> {
+    let selector = selector.trim();
+    if selector.is_empty() {
+        return Err(CliError::Usage(
+            "project selector cannot be empty".to_owned(),
+        ));
+    }
+    let projects = client.list_projects().await?;
+    if let Some(found) = match_unique_project(&projects, selector)? {
+        return Ok(found);
+    }
+    if selector.starts_with("project_") {
+        return client.get_project(selector).await.map_err(CliError::from);
+    }
+    Err(CliError::NotFound(format!(
+        "project '{selector}' not found"
+    )))
+}
+
+/// Resolves an optional project filter for read commands (`--project` -> `CAPY_PROJECT`).
+pub async fn resolve_project_for_read(
+    client: &CapyClient,
+    cli_project: Option<&str>,
+) -> Result<Option<Project>, CliError> {
+    if let Some(selector) = cli_project {
+        return resolve_project_explicit(client, selector).await.map(Some);
+    }
+    if let Some(selector) = non_empty_env(ENV_PROJECT) {
+        return resolve_project_explicit(client, &selector).await.map(Some);
+    }
+    Ok(None)
+}
+
+/// Resolves a required project for write commands:
+/// `--project` -> `CAPY_PROJECT` -> unambiguous git remote get-url origin -> `config.default_project`.
+pub async fn resolve_project_for_write(
+    client: &CapyClient,
+    cli_project: Option<&str>,
+    config: &Config,
+) -> Result<Project, CliError> {
+    if let Some(selector) = cli_project {
+        return resolve_project_explicit(client, selector).await;
+    }
+    if let Some(selector) = non_empty_env(ENV_PROJECT) {
+        return resolve_project_explicit(client, &selector).await;
+    }
+
+    if let Some(slug) = git_origin_slug() {
+        let projects = client.list_projects().await?;
+        let matches: Vec<&Project> = projects
+            .iter()
+            .filter(|p| {
+                p.repos
+                    .iter()
+                    .any(|r| r.repo_full_name.eq_ignore_ascii_case(&slug))
+            })
+            .collect();
+        match matches.as_slice() {
+            [only] => return Ok((*only).clone()),
+            [] => {}
+            many => {
+                let codes: Vec<&str> = many.iter().map(|p| p.code.as_str()).collect();
+                return Err(CliError::Usage(format!(
+                    "git remote '{slug}' matches multiple Capy projects ({}); pass --project <CODE|ID>",
+                    codes.join(", ")
+                )));
+            }
+        }
+    }
+
+    if let Some(default_sel) = config
+        .default_project
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return resolve_project_explicit(client, default_sel).await;
+    }
+
+    Err(CliError::Usage(
+        "no project specified; pass --project <CODE|ID>, set CAPY_PROJECT, or run 'capy config set default_project <CODE>'".to_owned(),
+    ))
+}
+
+fn match_unique_project(projects: &[Project], selector: &str) -> Result<Option<Project>, CliError> {
+    if let Some(exact_id) = projects.iter().find(|p| p.id == selector) {
+        return Ok(Some(exact_id.clone()));
+    }
+    let exact_code: Vec<&Project> = projects.iter().filter(|p| p.code == selector).collect();
+    if exact_code.len() == 1 {
+        return Ok(Some(exact_code[0].clone()));
+    }
+    if exact_code.len() > 1 {
+        return Err(CliError::Usage(format!(
+            "ambiguous project code '{selector}' matches multiple projects"
+        )));
+    }
+    let ci_code: Vec<&Project> = projects
+        .iter()
+        .filter(|p| p.code.eq_ignore_ascii_case(selector))
+        .collect();
+    match ci_code.as_slice() {
+        [only] => Ok(Some((*only).clone())),
+        [] => Ok(None),
+        many => {
+            let codes: Vec<&str> = many.iter().map(|p| p.code.as_str()).collect();
+            Err(CliError::Usage(format!(
+                "ambiguous project selector '{selector}' matches multiple projects ({})",
+                codes.join(", ")
+            )))
+        }
+    }
+}
+
+pub(crate) fn non_empty_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_github_remote_urls() {
+        assert_eq!(
+            parse_github_slug("https://github.com/labcoder/capy-ai.git").as_deref(),
+            Some("labcoder/capy-ai")
+        );
+        assert_eq!(
+            parse_github_slug("https://github.com/labcoder/capy-ai").as_deref(),
+            Some("labcoder/capy-ai")
+        );
+        assert_eq!(
+            parse_github_slug("https://user@github.com/labcoder/capy-ai.git/").as_deref(),
+            Some("labcoder/capy-ai")
+        );
+        assert_eq!(
+            parse_github_slug("ssh://git@github.com/labcoder/capy-ai.git").as_deref(),
+            Some("labcoder/capy-ai")
+        );
+        assert_eq!(
+            parse_github_slug("git@github.com:labcoder/capy-ai.git").as_deref(),
+            Some("labcoder/capy-ai")
+        );
+        assert_eq!(
+            parse_github_slug("git@github.com:labcoder/capy-ai").as_deref(),
+            Some("labcoder/capy-ai")
+        );
+        assert_eq!(parse_github_slug("file:///tmp/local-repo"), None);
+        assert_eq!(parse_github_slug(""), None);
+    }
+
+    #[test]
+    fn atomic_save_and_load_round_trip() {
+        let dir = std::env::temp_dir().join(format!("capy-cfg-test-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("nested").join("config.toml");
+
+        let cfg = Config {
+            api_key: Some("capy_secret_value".to_owned()),
+            default_project: Some("REXC".to_owned()),
+            base_url: None,
+        };
+        cfg.save_atomic(&path).expect("atomic save");
+        let loaded = Config::load(&path).expect("load saved");
+        assert_eq!(loaded, cfg);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
