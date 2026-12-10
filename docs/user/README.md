@@ -3,10 +3,10 @@
 `capy` is an unofficial command-line client for Capy AI. It runs wherever your
 terminal runs and talks to the Capy public API (`https://api.capy.ai/api/v1`).
 
-> **Status: v1 core CLI implemented.** Auth, configuration, diagnostics,
-> projects, captains/crew, threads, messaging, attachments, subagents, and live
-> SSE tailing are implemented. `capy attach`, `capy tui`, and `capy rex`
-> remain *planned*.
+> **Status: v1 CLI and `capy attach` live TUI implemented.** Auth,
+> configuration, diagnostics, projects, captains/crew, threads, messaging,
+> attachments, subagents, live SSE tailing, and `capy attach` are implemented.
+> `capy tui` (v2) and `capy rex` remain *planned*.
 
 ## How it works
 
@@ -15,7 +15,7 @@ terminal runs and talks to the Capy public API (`https://api.capy.ai/api/v1`).
 | Face | What it is |
 | --- | --- |
 | **Commands** | One-shot, scriptable operations: list threads, send a message, tail a stream. |
-| **`capy attach`** *(planned)* | A live pane for one thread: scrolling transcript, composer, status line. |
+| **`capy attach`** | A live pane for one thread: scrolling Markdown transcript, subagents drawer, composer, status line. |
 | **`capy tui`** *(planned, v2)* | A full-screen Mission Control view of captains, crews, and your inbox. |
 
 Plus an optional integration:
@@ -65,15 +65,16 @@ capy tail <THREAD_ID>          # stream a thread live
 capy subagents ls <THREAD_ID>
 ```
 
-### `capy attach` — the live pane *(planned, v1)*
+### `capy attach` — the live pane
 
 ```sh
 capy attach <THREAD_ID> [--subagents] [--no-mouse] [--reduced-motion]
 ```
 
-Opens a single-thread pane: transcript above, composer below, subagent drawer
-on demand. It holds one event stream per thread and falls back to polling under
-rate limiting.
+Opens a single-thread pane: Markdown transcript above, multiline composer below,
+and subagent drawer on demand. It holds at most one thread SSE stream plus one
+focused subagent stream, falling back to polling under rate limiting. See the
+[live TUI guide](tui.md) for keybindings, delivery modes, and paste confirmation.
 
 ### `capy tui` — Mission Control *(planned, v2)*
 
