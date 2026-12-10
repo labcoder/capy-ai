@@ -22,9 +22,11 @@ Installs the version-stamped `capy.lua` module and adds an idempotent 3-line blo
 
 ```lua
 -- >>> capy-ai (managed by `capy rex install`) >>>
-require("capy").setup()
+require("capy").setup({ capy_bin = "/Users/alice/.cargo/bin/capy" })
 -- <<< capy-ai <<<
 ```
+
+The managed block pins the resolved `capy` binary path (`capy_bin`), so a Rex Server hosted by macOS `launchd` finds `capy` even though `launchd`'s minimal `PATH` (`/usr/bin:/bin:/usr/sbin:/sbin`) excludes `~/.cargo/bin` and `/opt/homebrew/bin`. For the same reason, authenticate with `capy auth login` (stored in the config file) rather than relying on a shell-only `export CAPY_API_KEY`, which `launchd`-hosted Rex Server processes may never see.
 
 | Flag | Purpose |
 | --- | --- |
