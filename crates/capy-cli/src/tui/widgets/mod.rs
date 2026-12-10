@@ -1,10 +1,10 @@
 //! Responsive widget layout and composition for `capy attach`.
 
-mod composer;
-mod header;
-mod modal;
-mod subagents;
-mod transcript;
+pub(crate) mod composer;
+pub(crate) mod header;
+pub(crate) mod modal;
+pub(crate) mod subagents;
+pub(crate) mod transcript;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};

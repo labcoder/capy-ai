@@ -96,7 +96,7 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &AttachState, theme: The
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn truncate_chars(input: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_chars(input: &str, max_chars: usize) -> String {
     let count = input.chars().count();
     if count <= max_chars {
         return input.to_owned();

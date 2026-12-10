@@ -462,7 +462,7 @@ fn spawn_interrupt(client: CapyClient, thread_id: String, tx: mpsc::UnboundedSen
     });
 }
 
-fn spawn_input_reader(
+pub(crate) fn spawn_input_reader(
     tx: mpsc::UnboundedSender<Event>,
     stop: Arc<AtomicBool>,
 ) -> std::thread::JoinHandle<()> {
@@ -484,7 +484,7 @@ fn spawn_input_reader(
     })
 }
 
-async fn sleep_or_pending(delay: Option<Duration>) {
+pub(crate) async fn sleep_or_pending(delay: Option<Duration>) {
     match delay {
         Some(d) => tokio::time::sleep(d).await,
         None => std::future::pending::<()>().await,

@@ -30,6 +30,92 @@ pub(crate) fn emit_osc7577_resume(
     }
 }
 
+/// Builds the safe read-only OSC 7577 resume command for `capy tui`.
+pub fn build_tui_resume_command(
+    project: Option<&str>,
+    reduced_motion: bool,
+    no_mouse: bool,
+    policy: OscPolicy,
+) -> ResumeCommand {
+    let mut cmd =
+        ResumeCommand::tui().with_ui_flags(reduced_motion, no_mouse, !policy.is_enabled());
+    if let Some(proj) = project.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd = cmd.with_project(proj);
+    }
+    cmd
+}
+
+/// Registers the read-only `capy tui` OSC 7577 resume command on entry.
+pub(crate) fn emit_osc7577_tui_resume(
+    project: Option<&str>,
+    reduced_motion: bool,
+    no_mouse: bool,
+    policy: OscPolicy,
+) {
+    let cmd = build_tui_resume_command(project, reduced_motion, no_mouse, policy);
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|p| p.to_str().map(ToOwned::to_owned));
+    if let Ok(Some(seq)) = osc7577::encode_resume_from_env(&cmd, cwd.as_deref(), policy) {
+        write_raw_stdout(seq.as_bytes());
+    }
+}
+
+/// Builds a root-only OSC 7501 status record summarizing visible Mission Control threads.
+///
+/// Never attaches child thread IDs so concurrent `capy attach` panes never collide.
+pub fn build_mission_osc7501_record(
+    working: usize,
+    needs_you: usize,
+    failed: usize,
+    idle: usize,
+    blocked_kind: Option<BlockedKind>,
+) -> StatusRecord {
+    let (state, kind) = if needs_you > 0 {
+        (
+            StatusState::Blocked,
+            Some(blocked_kind.unwrap_or(BlockedKind::Question)),
+        )
+    } else if working > 0 {
+        (StatusState::Working, None)
+    } else if failed > 0 {
+        (StatusState::Error, None)
+    } else {
+        (StatusState::Idle, None)
+    };
+
+    let mut parts = Vec::new();
+    if needs_you > 0 {
+        parts.push(format!("{needs_you} needs you"));
+    }
+    if working > 0 {
+        parts.push(format!("{working} working"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if idle > 0 || parts.is_empty() {
+        parts.push(format!("{idle} idle"));
+    }
+
+    let mut rec = StatusRecord::root(state)
+        .with_app("capy")
+        .with_title(format!("capy tui: {}", parts.join(" · ")));
+    if let Some(k) = kind {
+        rec = rec.with_kind(k);
+    }
+    rec
+}
+
+/// Emits root-only OSC 7501 status updates for `capy tui`.
+pub(crate) fn sync_mission_osc7501(record: &StatusRecord, tracker: &mut StatusTracker) {
+    if let Ok(sequences) = tracker.sync(record, &[]) {
+        for seq in sequences {
+            write_raw_stdout(seq.as_bytes());
+        }
+    }
+}
+
 /// Clears all OSC 7501 status records and OSC 7577 resume registration on intentional exit.
 pub(crate) fn clear_osc_on_exit(status_tracker: &mut StatusTracker, policy: OscPolicy) {
     if let Some(clear_7501) = status_tracker.clear_all() {

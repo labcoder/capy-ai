@@ -1,6 +1,6 @@
 //! Scrollable Markdown transcript, streaming blockquote rail, tool pills, and honest ask banner.
 
-use capy_api::models::{Message, MessageSource, Thread, ThreadAskKind};
+use capy_api::models::{Message, MessageSource, Thread, ThreadAsk, ThreadAskKind};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Modifier;
@@ -36,6 +36,24 @@ pub fn render(
     theme: Theme,
     reduced_motion: bool,
 ) -> TranscriptRenderOutput {
+    render_with_focus(
+        frame,
+        area,
+        state,
+        theme,
+        reduced_motion,
+        state.focus == Focus::Transcript,
+    )
+}
+
+pub(crate) fn render_with_focus(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AttachState,
+    theme: Theme,
+    reduced_motion: bool,
+    focused: bool,
+) -> TranscriptRenderOutput {
     let mut links = Vec::new();
     let show_banner = should_show_ask_banner(state);
 
@@ -57,8 +75,6 @@ pub fn render(
         Some(sa) => format!(" Subagent {} ", sanitize_single_line(&sa.subagent_path)),
         None => " Transcript ".to_owned(),
     };
-
-    let focused = state.focus == Focus::Transcript;
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
@@ -193,8 +209,18 @@ fn render_ask_banner(
     frame.render_widget(Paragraph::new(Line::from(spans)).block(block), area);
 }
 
-fn describe_ask(thread: &Thread, theme: Theme) -> (String, ratatui::style::Style, bool, String) {
-    let Some(ask) = thread.ask.as_ref() else {
+pub(crate) fn describe_ask(
+    thread: &Thread,
+    theme: Theme,
+) -> (String, ratatui::style::Style, bool, String) {
+    describe_ask_opt(thread.ask.as_ref(), theme)
+}
+
+pub(crate) fn describe_ask_opt(
+    ask: Option<&ThreadAsk>,
+    theme: Theme,
+) -> (String, ratatui::style::Style, bool, String) {
+    let Some(ask) = ask else {
         return (
             "Needs You".to_owned(),
             theme.warning(),
@@ -541,7 +567,21 @@ fn wrap_str(text: &str, max_cols: usize) -> Vec<String> {
     out
 }
 
-fn extract_line_links(
+/// Renders sanitized Markdown into wrapped styled lines for drawers and inspectors.
+pub(crate) fn render_markdown_lines(raw: &str, theme: Theme, width: u16) -> Vec<Line<'static>> {
+    let clean = sanitize_multiline(raw);
+    let content_width = width.max(8);
+    let opts = Options::new(theme.markdown_style_sheet()).table_width(content_width);
+    let md_text = from_str_with_options(&clean, &opts);
+    let max_content = usize::from(content_width);
+    let mut out = Vec::new();
+    for line in md_text.lines {
+        out.extend(wrap_styled_line(&line, max_content));
+    }
+    out
+}
+
+pub(crate) fn extract_line_links(
     line: &Line<'_>,
     base_x: u16,
     y: u16,
@@ -598,7 +638,7 @@ fn sanitize_multiline(input: &str) -> String {
         .collect()
 }
 
-fn clip(s: &str, max_chars: usize) -> String {
+pub(crate) fn clip(s: &str, max_chars: usize) -> String {
     if max_chars <= 1 {
         return String::new();
     }
