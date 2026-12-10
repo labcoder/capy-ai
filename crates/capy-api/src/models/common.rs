@@ -2,7 +2,16 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Deserializes `null` as `T::default()` when paired with `#[serde(default)]`.
+pub(crate) fn default_on_null<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
 
 /// Lenient `f64` serde supporting JSON numbers and `"Infinity"` / `"-Infinity"` / `"NaN"`.
 pub mod lenient_f64 {
@@ -239,7 +248,7 @@ pub struct ModelDefaultSkip {
 pub struct DefaultedModel {
     pub model_id: String,
     pub source: ModelDefaultSource,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub skipped: Vec<ModelDefaultSkip>,
 }
 

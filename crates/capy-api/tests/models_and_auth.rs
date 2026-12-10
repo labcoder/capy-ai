@@ -147,7 +147,7 @@ fn captain_lenient_deserialization() {
         captain.avatar.kind,
         CaptainAvatarKind::Unknown("vector_future".to_owned())
     );
-    assert_eq!(captain.crew_count, 4);
+    assert_eq!(captain.crew_count, Some(4));
 
     let digest: CaptainDigest = serde_json::from_str(
         r#"{"path":"NOTES.md","markdown":null,"updatedAt":"2026-12-10T00:00:00Z","extra":1}"#,
@@ -258,4 +258,102 @@ fn enums_and_subagent_and_message_pages_handle_unknown_variants() {
 
     let delivery: DeliveryMode = serde_json::from_str(r#""steer""#).unwrap();
     assert_eq!(delivery, DeliveryMode::Steer);
+}
+
+#[test]
+fn live_null_crew_count_and_optional_null_fields_deserialize() {
+    let live_thread_json = r##"{
+        "id": "jam_01M9F6TX2H90WYKM1QTDPH60B6",
+        "projectId": "proj_rexc",
+        "authorId": "user_1",
+        "previousAuthorId": null,
+        "title": "T1.2: capy-api HTTP client & lenient OpenAPI schemas",
+        "titleCustom": false,
+        "status": "working",
+        "archived": false,
+        "lastModelId": "google/gemini-4-hydrogen",
+        "queuedAt": null,
+        "linearIssue": { "key": "OSC-1598", "url": "https://linear.app/issue/OSC-1598" },
+        "pullRequestAuthor": null,
+        "usage": { "llmCredits": 0.42, "imageCredits": 0, "vmCredits": 0.01, "totalCredits": 0.43 },
+        "createdAt": "2026-12-10T05:29:21Z",
+        "updatedAt": "2026-12-10T05:30:00Z",
+        "lastActivityAt": "2026-12-10T05:30:00Z",
+        "hasUnreads": false,
+        "mentionCount": 0,
+        "owed": false,
+        "needsYou": null,
+        "ask": null,
+        "crewNeedsYou": null,
+        "participated": null,
+        "crewMentionCount": null,
+        "captain": {
+            "jamId": "jam_01M9CN69WE06QGK1MQNBEAS3KM",
+            "name": "Falcon",
+            "avatar": { "kind": "preset", "value": "falcon", "background": "#1e293b" }
+        },
+        "crewCount": null,
+        "member": true,
+        "subscribed": null,
+        "personal": null,
+        "visibility": "org"
+    }"##;
+
+    let thread: Thread = serde_json::from_str(live_thread_json).expect("live non-captain thread");
+    assert_eq!(thread.crew_count, None);
+    assert_eq!(thread.ask, None);
+    assert_eq!(
+        thread.captain.as_ref().map(|c| c.name.as_str()),
+        Some("Falcon")
+    );
+    assert!(!thread.needs_you);
+    assert!(!thread.participated);
+
+    let live_captain_json = r##"{
+        "id": "jam_01M9CN69WE06QGK1MQNBEAS3KM",
+        "name": "Falcon",
+        "avatar": { "kind": "preset", "value": "falcon", "background": "#1e293b" },
+        "description": "Coordinates capy-ai",
+        "projectId": "proj_rexc",
+        "authorId": "user_1",
+        "previousAuthorId": null,
+        "title": "Falcon",
+        "titleCustom": false,
+        "status": "idle",
+        "archived": false,
+        "lastModelId": null,
+        "queuedAt": null,
+        "linearIssue": null,
+        "pullRequestAuthor": null,
+        "usage": { "llmCredits": 0, "imageCredits": 0, "vmCredits": 0, "totalCredits": 0 },
+        "createdAt": "2026-12-10T00:00:00Z",
+        "updatedAt": "2026-12-10T05:00:00Z",
+        "lastActivityAt": null,
+        "hasUnreads": false,
+        "mentionCount": 0,
+        "owed": false,
+        "captain": null,
+        "crewCount": 1,
+        "member": true
+    }"##;
+
+    let captain: Captain = serde_json::from_str(live_captain_json).expect("live captain payload");
+    assert_eq!(captain.captain, None);
+    assert_eq!(captain.crew_count, Some(1));
+
+    let msg_with_null_lists: Message = serde_json::from_str(
+        r#"{
+            "id": "msg_nulls",
+            "source": "assistant",
+            "calls": null,
+            "text": "hello",
+            "attachments": null,
+            "references": null,
+            "createdAt": "2026-12-10T05:30:00Z"
+        }"#,
+    )
+    .expect("message with null arrays");
+    assert_eq!(msg_with_null_lists.calls, Vec::new());
+    assert_eq!(msg_with_null_lists.attachments, Vec::new());
+    assert_eq!(msg_with_null_lists.references, Vec::new());
 }

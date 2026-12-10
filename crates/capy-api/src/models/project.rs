@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::common::Visibility;
+use crate::models::common::{Visibility, default_on_null};
 
 /// Repository sync mode within a Capy project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,7 +37,7 @@ pub struct Project {
     pub description: Option<String>,
     pub code: String,
     pub visibility: Visibility,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub repos: Vec<ProjectRepo>,
     pub created_at: String,
     pub updated_at: String,

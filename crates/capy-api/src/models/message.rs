@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::models::common::{
-    DefaultedModel, ModelSelection, PullRequestAuthor, lenient_f64, lenient_opt_f64,
+    DefaultedModel, ModelSelection, PullRequestAuthor, default_on_null, lenient_f64,
+    lenient_opt_f64,
 };
 use crate::models::file::MessageFile;
 
@@ -132,7 +133,7 @@ pub struct Message {
     pub tool: Option<String>,
     #[serde(default)]
     pub feedback_request: Option<FeedbackRequest>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub calls: Vec<ToolCallSummary>,
     pub text: String,
     #[serde(default)]
@@ -149,9 +150,9 @@ pub struct Message {
     pub model_default: Option<DefaultedModel>,
     #[serde(default)]
     pub call_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub attachments: Vec<MessageAttachment>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub references: Vec<MessageDriveReference>,
     pub created_at: String,
 }

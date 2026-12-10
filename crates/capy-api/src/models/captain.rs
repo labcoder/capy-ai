@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::common::{DefaultedModel, ModelSelection, PullRequestAuthor, Visibility};
+use crate::models::common::{
+    DefaultedModel, ModelSelection, PullRequestAuthor, Visibility, default_on_null,
+};
 use crate::models::thread::{Thread, ThreadAsk, ThreadCaptain, ThreadLinearIssue, ThreadStatus};
 use crate::models::usage::ThreadUsage;
 
@@ -48,7 +50,7 @@ pub struct Captain {
     pub previous_author_id: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub title_custom: bool,
     pub status: ThreadStatus,
     pub archived: bool,
@@ -67,31 +69,31 @@ pub struct Captain {
     pub updated_at: String,
     #[serde(default)]
     pub last_activity_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub has_unreads: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub mention_count: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub owed: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub needs_you: bool,
     #[serde(default)]
     pub ask: Option<ThreadAsk>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub crew_needs_you: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub participated: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub crew_mention_count: i64,
     #[serde(default)]
     pub captain: Option<ThreadCaptain>,
     #[serde(default)]
-    pub crew_count: i64,
-    #[serde(default)]
+    pub crew_count: Option<i64>,
+    #[serde(default, deserialize_with = "default_on_null")]
     pub member: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub subscribed: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "default_on_null")]
     pub personal: bool,
     #[serde(default)]
     pub visibility: Option<Visibility>,
