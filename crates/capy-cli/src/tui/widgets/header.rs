@@ -10,14 +10,19 @@ use ratatui::widgets::Paragraph;
 use crate::output::format_credits;
 use crate::term::sanitize::sanitize_single_line;
 use crate::tui::state::{AttachState, StreamHealth, short_id};
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, captain_avatar_badge, captain_avatar_rgb};
 use crate::tui::widgets::NARROW_BREAKPOINT;
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, state: &AttachState, theme: Theme) {
     let narrow = area.width < NARROW_BREAKPOINT;
+    let captain_tint = state
+        .captain_badge
+        .as_ref()
+        .and_then(|(_, av)| captain_avatar_rgb(av.as_ref()));
+    let header_theme = theme.with_captain_tint(captain_tint);
 
-    let (dot, dot_style, title_text, credits_val) = if let Some(thread) = &state.thread {
-        let (dot, style) = theme.thread_status_dot(&thread.status, thread.needs_you);
+    let (dot, mut dot_style, title_text, credits_val) = if let Some(thread) = &state.thread {
+        let (dot, style) = header_theme.thread_status_dot(&thread.status, thread.needs_you);
         let title = thread
             .title
             .as_deref()
@@ -26,19 +31,31 @@ pub fn render(frame: &mut Frame<'_>, area: Rect, state: &AttachState, theme: The
             .unwrap_or_else(|| short_id(&thread.id));
         (dot, style, title, Some(thread.usage.total_credits))
     } else {
-        let (dot, style) = theme.thread_status_dot(&ThreadStatus::Idle, false);
+        let (dot, style) = header_theme.thread_status_dot(&ThreadStatus::Idle, false);
         (dot, style, short_id(&state.thread_id), None)
     };
 
-    let mut spans = vec![
-        Span::raw(" "),
-        Span::styled(dot, dot_style),
-        Span::raw(" "),
-        Span::styled(
-            truncate_chars(&title_text, if narrow { 22 } else { 42 }),
-            theme.text().add_modifier(Modifier::BOLD),
-        ),
-    ];
+    if captain_tint.is_some()
+        && let Some(thread) = &state.thread
+        && !thread.needs_you
+        && matches!(thread.status, ThreadStatus::Working | ThreadStatus::Waiting)
+    {
+        dot_style = header_theme.effective_accent_style();
+    }
+
+    let mut spans = vec![Span::raw(" ")];
+    if let Some((cap_name, cap_avatar)) = &state.captain_badge {
+        let (badge, badge_style) =
+            captain_avatar_badge(cap_name, cap_avatar.as_ref(), header_theme);
+        spans.push(Span::styled(badge, badge_style));
+        spans.push(Span::raw(" "));
+    }
+    spans.push(Span::styled(dot, dot_style));
+    spans.push(Span::raw(" "));
+    spans.push(Span::styled(
+        truncate_chars(&title_text, if narrow { 22 } else { 42 }),
+        theme.text().add_modifier(Modifier::BOLD),
+    ));
 
     if let Some(sa) = state.focused_subagent() {
         spans.push(Span::styled(

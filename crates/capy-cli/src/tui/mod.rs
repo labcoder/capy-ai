@@ -1,5 +1,6 @@
 //! Interactive terminal UI panes (`capy attach` and `capy tui` Mission Control).
 
+pub mod dither;
 pub mod images;
 pub mod keymap;
 pub mod mission;
@@ -28,4 +29,5 @@ pub struct AttachParams {
     pub no_mouse: bool,
     pub images: images::ImageMode,
     pub compact: bool,
+    pub theme: Option<crate::config::ThemePreset>,
 }

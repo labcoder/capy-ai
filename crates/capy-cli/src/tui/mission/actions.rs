@@ -20,7 +20,8 @@ use crate::tui::mission::tree::TreeRow;
 use crate::tui::slash::SlashCommand;
 use crate::tui::state::{
     AttachAction, AttachEffect, AttachState, apply_delivery_arg, apply_density_arg,
-    apply_images_arg, rect_contains, reset_composer, select_subagent_row, try_backslash_newline,
+    apply_images_arg, apply_splash_arg, apply_theme_arg, rect_contains, reset_composer,
+    select_subagent_row, try_backslash_newline,
 };
 
 pub(crate) fn apply_paste(state: &mut MissionState, raw: String) {
@@ -615,6 +616,19 @@ pub(crate) fn execute_slash_command(
                 state.status_toast = Some("Select a thread first to pick a model".to_owned());
             }
         }
+        SlashCommand::Theme => {
+            apply_theme_arg(
+                &mut state.theme_preset,
+                arg.as_deref(),
+                &mut state.status_toast,
+            );
+            if let Some(chat) = &mut state.chat {
+                chat.theme_preset = state.theme_preset;
+            }
+        }
+        SlashCommand::Splash => {
+            apply_splash_arg(&mut state.splash, arg.as_deref(), &mut state.status_toast);
+        }
         SlashCommand::Compact => state.toggle_density(),
         SlashCommand::Density => {
             apply_density_arg(&mut state.density, arg.as_deref(), &mut state.status_toast);
@@ -702,6 +716,12 @@ pub(crate) fn toggle_digest(state: &mut MissionState, effects: &mut Vec<MissionE
     state.digest.open = true;
     state.digest.captain_id = Some(cap_id.clone());
     state.digest.captain_name = Some(cap_name);
+    state.digest.captain_avatar = state
+        .tree
+        .captains
+        .iter()
+        .find(|c| c.id == cap_id)
+        .and_then(|c| c.avatar.clone());
     state.digest.scroll = 0;
     state.focus = MissionFocus::Digest;
     effects.push(MissionEffect::TriggerDrawerMotion);

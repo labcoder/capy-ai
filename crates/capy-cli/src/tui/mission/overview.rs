@@ -474,7 +474,11 @@ fn build_project_lines(
     )));
 
     for r in rows {
-        let code = truncate_chars(&sanitize_single_line(&r.code), code_w);
+        let code_raw = sanitize_single_line(&r.code);
+        let code_inner = truncate_chars(&code_raw, code_w.saturating_sub(2).max(2));
+        let pill = format!("[{code_inner}]");
+        let pill_len = pill.chars().count();
+        let pill_pad = " ".repeat(code_w.saturating_sub(pill_len));
         let name = truncate_chars(&sanitize_single_line(&r.name), name_w);
         let attn = r.needs_you + r.failed;
         let row_style = if attn > 0 {
@@ -484,14 +488,20 @@ fn build_project_lines(
         } else {
             theme.text()
         };
-        let text = truncate_chars(
+        let rest_budget = width.saturating_sub(1 + code_w + 1);
+        let rest = truncate_chars(
             &format!(
-                " {:<code_w$} {:<name_w$} {:>3} {:>3} {:>4}",
-                code, name, r.total_threads, r.working, attn
+                "{:<name_w$} {:>3} {:>3} {:>4}",
+                name, r.total_threads, r.working, attn
             ),
-            width,
+            rest_budget,
         );
-        lines.push(Line::from(Span::styled(text, row_style)));
+        lines.push(Line::from(vec![
+            Span::raw(" "),
+            Span::styled(pill, theme.project_code_pill_style(&code_raw)),
+            Span::raw(format!("{pill_pad} ")),
+            Span::styled(rest, row_style),
+        ]));
     }
     lines
 }

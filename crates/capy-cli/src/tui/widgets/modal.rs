@@ -350,7 +350,7 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
         ("Composer & Slash Commands", ""),
         (
             "  /",
-            "Open slash popup (/model /compact /delivery /quit …)",
+            "Open slash popup (/model /theme /splash /compact /quit …)",
         ),
         (
             "  Tab / ↑ / ↓ / Enter / Esc",

@@ -14,7 +14,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::cmd::load_authenticated_client;
-use crate::config::resolve_project_for_read;
+use crate::config::{resolve_project_for_read, resolve_splash_enabled};
 use crate::exit::{CliError, ExitCode};
 use crate::output::OutputConfig;
 use crate::term::guard::{TerminalGuard, TerminalGuardOptions};
@@ -124,13 +124,18 @@ pub async fn run_mission(params: MissionParams, out: OutputConfig) -> Result<Exi
     let mut terminal = Terminal::new(backend).map_err(CliError::Io)?;
     terminal.clear().map_err(CliError::Io)?;
 
-    let theme = Theme::new(out.color, out.caps.color);
+    let theme_preset = params.theme.unwrap_or(cfg.ui.theme);
+    let splash_enabled = resolve_splash_enabled(params.no_splash, cfg.ui.splash, true);
+    let theme = Theme::with_preset(out.color, out.caps.color, theme_preset);
     let mut motion = MotionController::new(reduced_motion);
     let mut status_tracker = StatusTracker::new(OwnershipMode::Dashboard, osc_policy);
     let image_config = ImageConfig::from_caps(out.caps, osc_policy);
     let mut state = MissionState::new(params.view, project_label, !params.no_mouse)
         .with_image_settings(params.images, image_config)
-        .with_density(density);
+        .with_density(density)
+        .with_theme_preset(theme_preset)
+        .with_splash(splash_enabled)
+        .with_reduced_motion(reduced_motion);
     if let Ok(size) = terminal.size() {
         state.viewport_width = size.width;
     }
@@ -311,7 +316,15 @@ async fn run_event_loop(
     draw_frame(terminal, state, theme, rt, last_frame_at)?;
 
     while !state.should_quit {
+        rt.motion.set_ambient_motion(state.has_ambient_backdrop());
         let motion_tick = rt.motion.next_tick();
+        let splash_delay = if state.splash.active {
+            Some(Duration::from_millis(
+                crate::tui::dither::SPLASH_DURATION_MS.saturating_sub(state.splash.elapsed_ms),
+            ))
+        } else {
+            None
+        };
         let snapshot_delay = if state.window_focused {
             let elapsed = rt.last_snapshot_at.elapsed();
             Some(SNAPSHOT_REFRESH_INTERVAL.saturating_sub(elapsed))
@@ -347,6 +360,12 @@ async fn run_event_loop(
                 let effects = reduce(state, MissionAction::Tick);
                 execute_effects(effects, state, rt);
                 motion_ticked = true;
+            }
+            () = sleep_or_pending(splash_delay) => {
+                if state.splash.active {
+                    state.splash.dismiss();
+                    state.dirty = true;
+                }
             }
             () = sleep_or_pending(snapshot_delay) => {
                 if !state.refreshing_snapshot {
@@ -424,10 +443,11 @@ fn draw_frame(
 
     write_raw_stdout(SYNC_UPDATE_BEGIN);
 
+    let effective_theme = theme.with_selected_preset(state.theme_preset);
     let mut frame_regions = view::MissionFrameRegions::default();
     terminal
         .draw(|frame| {
-            let regions = view::render(frame, state, theme, rt.motion);
+            let regions = view::render(frame, state, effective_theme, rt.motion);
             rt.motion.apply(
                 elapsed,
                 frame.buffer_mut(),
@@ -471,7 +491,61 @@ fn draw_frame(
         &frame_regions.image_requests,
         rt.action_tx,
     );
+    if let Some((key, url)) = frame_regions.avatar_image_request {
+        spawn_avatar_image_download(rt.client, state, key, url, rt.action_tx);
+    }
     Ok(())
+}
+
+fn spawn_avatar_image_download(
+    client: &CapyClient,
+    state: &mut MissionState,
+    key: String,
+    url: String,
+    tx: &mpsc::UnboundedSender<MissionAction>,
+) {
+    if !matches!(state.avatar_cache.status(&key), ImageStatus::Idle) {
+        return;
+    }
+    state.avatar_cache.mark_loading(key.clone());
+    state.dirty = true;
+
+    let client = client.clone();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        // Never send Authorization headers to public/presigned avatar image URLs.
+        match client.download_public_bytes(&url, MAX_IMAGE_BYTES).await {
+            Ok(bytes) => {
+                let decoded = tokio::task::spawn_blocking(move || decode_image_bytes(&bytes)).await;
+                match decoded {
+                    Ok(Ok(img)) => {
+                        let _ = tx.send(MissionAction::AvatarImageLoaded {
+                            key,
+                            image: Arc::new(img),
+                        });
+                    }
+                    Ok(Err(error)) => {
+                        let _ = tx.send(MissionAction::AvatarImageFailed { key, error });
+                    }
+                    Err(join_err) => {
+                        let _ = tx.send(MissionAction::AvatarImageFailed {
+                            key,
+                            error: format!("decode task failed: {join_err}"),
+                        });
+                    }
+                }
+            }
+            Err(capy_api::ApiError::FileTooLarge { .. }) => {
+                let _ = tx.send(MissionAction::AvatarImageTooLarge { key });
+            }
+            Err(err) => {
+                let _ = tx.send(MissionAction::AvatarImageFailed {
+                    key,
+                    error: err.to_string(),
+                });
+            }
+        }
+    });
 }
 
 #[allow(clippy::cast_precision_loss)]

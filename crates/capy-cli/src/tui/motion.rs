@@ -50,10 +50,12 @@ struct ScopedEffect {
 }
 
 /// Manages bounded `tachyonfx` transitions and the calm streaming rail pulse.
+#[allow(clippy::struct_excessive_bools)]
 pub struct MotionController {
     reduced_motion: bool,
     focused: bool,
     streaming: bool,
+    ambient_motion: bool,
     transitions: Vec<ScopedEffect>,
     rail_effect: Effect,
 }
@@ -65,6 +67,7 @@ impl MotionController {
             reduced_motion,
             focused: true,
             streaming: false,
+            ambient_motion: false,
             transitions: Vec::new(),
             rail_effect: build_breathing_rail_effect(),
         }
@@ -102,6 +105,11 @@ impl MotionController {
             self.rail_effect.reset();
         }
         self.streaming = streaming;
+    }
+
+    /// Updates whether an ambient 8 fps Bayer dither fabric (splash or empty state) is visible.
+    pub fn set_ambient_motion(&mut self, active: bool) {
+        self.ambient_motion = active;
     }
 
     /// Queues a crisp `150ms` ease-out dim-behind + fade-in for a modal overlay.
@@ -162,7 +170,7 @@ impl MotionController {
         if !self.transitions.is_empty() {
             return Some(TRANSITION_INTERVAL);
         }
-        if self.streaming {
+        if self.streaming || self.ambient_motion {
             return Some(STREAM_RAIL_INTERVAL);
         }
         None
