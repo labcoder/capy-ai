@@ -281,6 +281,48 @@ async fn bearer_sent_on_api_calls_and_omitted_on_presigned_upload_and_download()
 }
 
 #[tokio::test]
+async fn download_file_strips_authorization_and_enforces_max_bytes() {
+    let presigned_server = MockServer::start(vec![
+        StubResponse::bytes(200, b"ok-img"),
+        StubResponse::bytes(200, b"0123456789abcdef"),
+    ])
+    .await;
+    let url_ok = format!("{}/ok.png", presigned_server.root_url());
+    let url_big = format!("{}/big.png", presigned_server.root_url());
+
+    let api_server = MockServer::start(vec![
+        StubResponse::json(
+            200,
+            &format!(r#"{{"url":"{url_ok}","expiresAt":"2026-12-10T06:00:00Z"}}"#),
+        ),
+        StubResponse::json(
+            200,
+            &format!(r#"{{"url":"{url_big}","expiresAt":"2026-12-10T06:00:00Z"}}"#),
+        ),
+    ])
+    .await;
+
+    let client = test_client(&api_server.base_url);
+    let ok = client.download_file("jam_1", "file_ok", 10).await.unwrap();
+    assert_eq!(ok, b"ok-img");
+
+    let err = client
+        .download_file("jam_1", "file_big", 10)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, ApiError::FileTooLarge { .. }),
+        "expected FileTooLarge, got {err:?}"
+    );
+
+    let presigned_reqs = presigned_server.take_recorded().await;
+    assert_eq!(presigned_reqs.len(), 2);
+    for req in presigned_reqs {
+        assert!(!req.headers.contains_key("authorization"));
+    }
+}
+
+#[tokio::test]
 async fn retry_behavior_on_429_and_503_respects_idempotency() {
     let server = MockServer::start(vec![
         // 1. GET /projects -> 429 with Retry-After: 0, then 200

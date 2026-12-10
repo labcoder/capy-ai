@@ -5,6 +5,10 @@ use std::time::Duration;
 
 use capy_ai::term::osc8::LinkSpan;
 use capy_ai::term::{ColorSupport, OscPolicy};
+use capy_ai::tui::images::{
+    ImageCache, ImageConfig, ImageMode, ImageProtocol, ImageStatus, MAX_IMAGE_BYTES,
+    is_supported_image_attachment, select_image_protocol,
+};
 use capy_ai::tui::keymap::{Focus, KeyAction, map_key};
 use capy_ai::tui::motion::{MotionController, MotionRegions, STREAM_RAIL_INTERVAL};
 use capy_ai::tui::osc_backend::Osc8Backend;
@@ -672,7 +676,7 @@ fn renders_cleanly_at_120x36_and_64x24_with_credits_streaming_rail_tools_subagen
     let mut wide_regions = widgets::FrameRegions::default();
     wide_term
         .draw(|frame| {
-            wide_regions = widgets::render(frame, &state, theme, &motion);
+            wide_regions = widgets::render(frame, &mut state, theme, &motion);
         })
         .expect("draw wide");
     let wide_text = buffer_to_string(wide_term.backend().buffer());
@@ -731,7 +735,7 @@ fn renders_cleanly_at_120x36_and_64x24_with_credits_streaming_rail_tools_subagen
     let mut narrow_term = Terminal::new(TestBackend::new(64, 24)).expect("narrow term");
     narrow_term
         .draw(|frame| {
-            let _ = widgets::render(frame, &state, theme, &motion);
+            let _ = widgets::render(frame, &mut state, theme, &motion);
         })
         .expect("draw narrow");
     let narrow_text = buffer_to_string(narrow_term.backend().buffer());
@@ -747,7 +751,7 @@ fn renders_cleanly_at_120x36_and_64x24_with_credits_streaming_rail_tools_subagen
     );
     narrow_term
         .draw(|frame| {
-            let _ = widgets::render(frame, &state, theme, &motion);
+            let _ = widgets::render(frame, &mut state, theme, &motion);
         })
         .expect("draw help modal");
 }
@@ -827,4 +831,358 @@ fn non_tty_attach_exits_with_usage_code_2_without_hanging() {
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("TTY") || stderr.contains("interactive terminal"));
+}
+
+fn tiny_png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let mut img = image::RgbaImage::new(width, height);
+    for y in 0..height {
+        for x in 0..width {
+            let px = if y < height / 2 {
+                image::Rgba([250, 240, 240, 255])
+            } else {
+                image::Rgba([20, 40, 140, 255])
+            };
+            img.put_pixel(x, y, px);
+        }
+    }
+    let dyn_img = image::DynamicImage::ImageRgba8(img);
+    let mut out = std::io::Cursor::new(Vec::new());
+    dyn_img
+        .write_to(&mut out, image::ImageFormat::Png)
+        .expect("encode png");
+    out.into_inner()
+}
+
+fn sample_image_attachment(file_id: &str, name: &str, mime: &str, size: f64) -> MessageAttachment {
+    MessageAttachment {
+        file: MessageAttachmentFile {
+            file_id: file_id.to_owned(),
+            name: name.to_owned(),
+            media_type: mime.to_owned(),
+            size_bytes: size,
+            preview: None,
+            preview_bytes: None,
+            width: None,
+            height: None,
+            page_count: None,
+            source_path: None,
+            content_sha: None,
+            transcript: None,
+        },
+        title: None,
+    }
+}
+
+#[test]
+fn image_protocol_selection_respects_caps_no_osc_narrow_and_tmux() {
+    use capy_ai::term::TerminalCaps;
+    use std::collections::HashMap;
+
+    let kitty_env = HashMap::from([("TERM", "xterm-kitty"), ("COLORTERM", "truecolor")]);
+    let kitty_caps = TerminalCaps::detect_from_env(true, OscPolicy::enabled(), |k| {
+        kitty_env.get(k).map(|v| (*v).to_owned())
+    });
+    assert!(kitty_caps.kitty_graphics);
+    assert_eq!(
+        select_image_protocol(ImageMode::Auto, kitty_caps, OscPolicy::enabled(), 120),
+        ImageProtocol::Kitty
+    );
+
+    // Non-Kitty generic xterm-256color defaults Auto -> Halfblocks.
+    let plain_env = HashMap::from([("TERM", "xterm-256color")]);
+    let plain_caps = TerminalCaps::detect_from_env(true, OscPolicy::enabled(), |k| {
+        plain_env.get(k).map(|v| (*v).to_owned())
+    });
+    assert!(!plain_caps.kitty_graphics);
+    assert_eq!(
+        select_image_protocol(ImageMode::Auto, plain_caps, OscPolicy::enabled(), 120),
+        ImageProtocol::Halfblocks
+    );
+
+    // --no-osc forces Halfblocks even with Kitty cap or explicit Kitty mode (and keeps Off).
+    assert_eq!(
+        select_image_protocol(ImageMode::Auto, kitty_caps, OscPolicy::disabled(), 120),
+        ImageProtocol::Halfblocks
+    );
+    assert_eq!(
+        select_image_protocol(ImageMode::Kitty, kitty_caps, OscPolicy::disabled(), 120),
+        ImageProtocol::Halfblocks
+    );
+    assert_eq!(
+        select_image_protocol(ImageMode::Off, kitty_caps, OscPolicy::disabled(), 120),
+        ImageProtocol::Off
+    );
+
+    // Explicit Halfblocks & Off.
+    assert_eq!(
+        select_image_protocol(ImageMode::Halfblocks, kitty_caps, OscPolicy::enabled(), 120),
+        ImageProtocol::Halfblocks
+    );
+    assert_eq!(
+        select_image_protocol(ImageMode::Off, kitty_caps, OscPolicy::enabled(), 120),
+        ImageProtocol::Off
+    );
+
+    // Narrow viewport (< 60 cols) forces Halfblocks even with Kitty cap.
+    assert_eq!(
+        select_image_protocol(ImageMode::Auto, kitty_caps, OscPolicy::enabled(), 59),
+        ImageProtocol::Halfblocks
+    );
+    assert_eq!(
+        select_image_protocol(ImageMode::Kitty, kitty_caps, OscPolicy::enabled(), 59),
+        ImageProtocol::Halfblocks
+    );
+
+    // Inside tmux: never mutates tmux, Auto stays conservative Halfblocks.
+    let tmux_env = HashMap::from([("TERM", "tmux-256color"), ("KITTY_WINDOW_ID", "1")]);
+    let tmux_caps = TerminalCaps::detect_from_env(true, OscPolicy::enabled(), |k| {
+        tmux_env.get(k).map(|v| (*v).to_owned())
+    });
+    assert!(tmux_caps.is_tmux);
+    assert!(!tmux_caps.kitty_graphics);
+    assert_eq!(
+        select_image_protocol(ImageMode::Auto, tmux_caps, OscPolicy::enabled(), 120),
+        ImageProtocol::Halfblocks
+    );
+
+    // Non-TTY never emits Kitty escapes.
+    assert_eq!(
+        select_image_protocol(
+            ImageMode::Auto,
+            TerminalCaps::non_tty(),
+            OscPolicy::enabled(),
+            120
+        ),
+        ImageProtocol::Halfblocks
+    );
+
+    // CAPY_IMAGES resolution + CLI precedence.
+    assert_eq!(
+        ImageMode::resolve_with_env(None, |_| Some("halfblocks".to_owned())),
+        ImageMode::Halfblocks
+    );
+    assert_eq!(
+        ImageMode::resolve_with_env(Some(ImageMode::Off), |_| Some("kitty".to_owned())),
+        ImageMode::Off
+    );
+
+    // Attachment recognition by MIME or filename extension.
+    assert!(is_supported_image_attachment(
+        &sample_image_attachment("f1", "shot.bin", "image/png", 100.0).file
+    ));
+    assert!(is_supported_image_attachment(
+        &sample_image_attachment("f2", "photo.WEBP", "application/octet-stream", 100.0).file
+    ));
+    assert!(!is_supported_image_attachment(
+        &sample_image_attachment("f3", "notes.png", "text/plain", 100.0).file
+    ));
+}
+
+#[test]
+fn image_cache_enforces_lru_eviction_10mib_cap_and_corrupt_bytes_fallback() {
+    let png = tiny_png_bytes(20, 20);
+    let mut cache = ImageCache::with_capacity(2);
+
+    cache.insert_bytes("img_1", &png);
+    cache.insert_bytes("img_2", &png);
+    assert_eq!(cache.ready_count(), 2);
+
+    // Touch img_1 via encode so img_2 becomes LRU, then insert img_3 -> img_2 is evicted.
+    let encoded = cache.get_or_encode_sliced(
+        "img_1",
+        ImageProtocol::Halfblocks,
+        ratatui::layout::Size::new(2, 1),
+        ratatui_image::FontSize::new(10, 20),
+        false,
+    );
+    assert!(encoded.is_some());
+    cache.insert_bytes("img_3", &png);
+    assert_eq!(cache.ready_count(), 2);
+    assert!(matches!(cache.status("img_1"), ImageStatus::Ready { .. }));
+    assert!(matches!(cache.status("img_2"), ImageStatus::Idle));
+    assert!(matches!(cache.status("img_3"), ImageStatus::Ready { .. }));
+
+    // > 10 MiB byte-cap rejection.
+    let oversized = vec![0_u8; MAX_IMAGE_BYTES + 1];
+    cache.insert_bytes("img_big", &oversized);
+    assert_eq!(cache.status("img_big"), ImageStatus::TooLarge);
+
+    // Corrupt bytes gracefully mark Failed instead of panicking.
+    cache.insert_bytes("img_bad", b"not-a-valid-png");
+    assert!(matches!(cache.status("img_bad"), ImageStatus::Failed(_)));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn test_backend_renders_halfblock_png_reports_excluded_rects_and_shields_from_motion_and_modals() {
+    let mut state = AttachState::new("jam_img", false, true)
+        .with_image_settings(ImageMode::Halfblocks, ImageConfig::for_tests());
+
+    let mut msg = sample_message(
+        "01M9IMG0001",
+        MessageSource::Assistant,
+        "Here is the screenshot preview:",
+        None,
+    );
+    msg.attachments.push(sample_image_attachment(
+        "file_png",
+        "shot.png",
+        "image/png",
+        512.0,
+    ));
+    msg.attachments.push(sample_image_attachment(
+        "file_big",
+        "huge.png",
+        "image/png",
+        20_000_000.0,
+    ));
+    msg.attachments.push(sample_image_attachment(
+        "file_bad",
+        "broken.webp",
+        "image/webp",
+        64.0,
+    ));
+
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![msg],
+            subagents: Vec::new(),
+        },
+    );
+
+    let png = tiny_png_bytes(40, 20);
+    state.image_cache.insert_bytes("file_png", &png);
+    state.image_cache.mark_too_large("file_big");
+    state
+        .image_cache
+        .mark_failed("file_bad", "corrupt[31m header");
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let mut motion = MotionController::new(false);
+    motion.set_streaming(true);
+    motion.trigger_drawer_open();
+
+    let mut term = Terminal::new(TestBackend::new(100, 32)).expect("term");
+    let mut regions = widgets::FrameRegions::default();
+
+    term.draw(|frame| {
+        regions = widgets::render(frame, &mut state, theme, &motion);
+        assert!(
+            !regions.excluded_rects.is_empty(),
+            "rendered inline image must register its Rect in excluded_rects"
+        );
+        let img_rect = regions.excluded_rects[0];
+        let full_area = frame.area();
+        let buf = frame.buffer_mut();
+        let snapshot_before_motion: Vec<_> = (img_rect.y..img_rect.bottom())
+            .flat_map(|y| (img_rect.x..img_rect.right()).map(move |x| (x, y)))
+            .map(|(x, y)| buf.cell((x, y)).unwrap().clone())
+            .collect();
+
+        motion.apply(
+            Duration::from_millis(80),
+            buf,
+            &MotionRegions {
+                backdrop: Some(full_area),
+                modal: None,
+                drawer: Some(full_area),
+                streaming_rail: Some(full_area),
+            },
+            &regions.excluded_rects,
+        );
+
+        let after_motion: Vec<_> = (img_rect.y..img_rect.bottom())
+            .flat_map(|y| (img_rect.x..img_rect.right()).map(move |x| (x, y)))
+            .map(|(x, y)| buf.cell((x, y)).unwrap().clone())
+            .collect();
+        assert_eq!(
+            snapshot_before_motion, after_motion,
+            "tachyonfx MotionController must never touch cells inside excluded_rects"
+        );
+    })
+    .expect("draw");
+
+    let rendered = buffer_to_string(term.backend().buffer());
+    assert!(
+        rendered.contains('▀'),
+        "Halfblocks mode must render Unicode half-block cells"
+    );
+    assert!(rendered.contains("preview skipped (>10 MiB)"));
+    assert!(rendered.contains("preview unavailable: corrupt[31m header"));
+
+    // Opening Help modal without overlapping the left-aligned 4x1 image keeps it in excluded_rects.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('?'), KeyModifiers::NONE)),
+    );
+    term.draw(|frame| {
+        regions = widgets::render(frame, &mut state, theme, &motion);
+    })
+    .expect("draw non-overlapping modal");
+    assert_eq!(regions.excluded_rects.len(), 1);
+
+    // At 64x18, the centered Help modal overlaps the image rect and hides it cleanly.
+    let mut narrow_modal_term = Terminal::new(TestBackend::new(64, 18)).expect("narrow term");
+    narrow_modal_term
+        .draw(|frame| {
+            regions = widgets::render(frame, &mut state, theme, &motion);
+        })
+        .expect("draw overlapping modal");
+    assert!(
+        regions.excluded_rects.is_empty(),
+        "overlapping modal must hide the occluded image rather than letting Clear corrupt cells"
+    );
+}
+
+#[test]
+fn runtime_g_toggles_image_mode_in_navigation_and_is_inert_in_composer() {
+    let mut state = AttachState::new("jam_toggle", false, true);
+    assert_eq!(state.image_mode, ImageMode::Auto);
+    assert_eq!(state.focus, Focus::Transcript);
+
+    // Navigation focus cycles auto -> halfblocks -> off -> auto.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('g'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.image_mode, ImageMode::Halfblocks);
+    assert_eq!(state.status_toast.as_deref(), Some("Images: halfblocks"));
+
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('g'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.image_mode, ImageMode::Off);
+    assert_eq!(state.status_toast.as_deref(), Some("Images: off"));
+
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('g'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.image_mode, ImageMode::Auto);
+
+    // Home still maps to ScrollTop.
+    assert_eq!(
+        map_key(
+            Focus::Transcript,
+            key(KeyCode::Home, KeyModifiers::NONE),
+            false
+        ),
+        KeyAction::ScrollTop
+    );
+
+    // Focus Composer: 'g' must insert literal 'g' and NOT cycle image_mode.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.focus, Focus::Composer);
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('g'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.image_mode, ImageMode::Auto);
+    assert_eq!(state.composer.lines(), &["g"]);
 }
