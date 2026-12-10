@@ -24,8 +24,10 @@ pub enum CaptainAvatarKind {
 #[serde(rename_all = "camelCase")]
 pub struct CaptainAvatar {
     pub kind: CaptainAvatarKind,
-    pub value: String,
-    pub background: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -39,7 +41,8 @@ pub struct CaptainAvatar {
 pub struct Captain {
     pub id: String,
     pub name: String,
-    pub avatar: CaptainAvatar,
+    #[serde(default)]
+    pub avatar: Option<CaptainAvatar>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]

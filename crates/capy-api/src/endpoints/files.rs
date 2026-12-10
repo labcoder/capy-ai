@@ -73,6 +73,16 @@ impl CapyClient {
         self.get_presigned_bytes(url).await
     }
 
+    /// Downloads raw bytes from a public or presigned URL **without** sending an
+    /// `Authorization` header, enforcing a strict `max_bytes` cap.
+    pub async fn download_public_bytes(
+        &self,
+        url: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, ApiError> {
+        self.get_presigned_bytes_bounded(url, max_bytes).await
+    }
+
     /// Resolves a presigned download URL for `file_id` on `thread_id` and downloads
     /// its bytes **without** sending an `Authorization` header to the presigned target,
     /// enforcing a strict `max_bytes` cap.
