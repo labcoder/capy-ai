@@ -1,7 +1,10 @@
 # Releasing capy-ai
 
 Cutting a release is one step — push a tag — and the
-[release workflow](../../.github/workflows/release.yml) does the rest: builds
+[release workflow](../../.github/workflows/release.yml) does the rest: it first
+checks that the tag version matches all three manifests (root `Cargo.toml`,
+`crates/capy-cli/Cargo.toml`'s `capy-api` dependency, and `package.json`) and
+fails fast on a mismatch, then builds
 binaries for all five targets, publishes the GitHub Release, pushes crates to
 crates.io, publishes the npm packages, and updates the Homebrew tap.
 

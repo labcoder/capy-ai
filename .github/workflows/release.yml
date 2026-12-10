@@ -18,14 +18,39 @@ env:
   DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
 
 jobs:
+  validate:
+    name: version guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches all three manifests
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF#refs/tags/v}"
+          cargo_v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          npm_v="$(node -p "require('./package.json').version")"
+          api_v="$(sed -n 's#.*capy-api = { path = "\.\./capy-api", version = "\([^"]*\)".*#\1#p' crates/capy-cli/Cargo.toml)"
+          fail=0
+          for manifest in "root Cargo.toml:$cargo_v" "package.json:$npm_v" "crates/capy-cli/Cargo.toml capy-api dependency:$api_v"; do
+            name="${manifest%%:*}"
+            version="${manifest#*:}"
+            if [ "$version" != "$tag" ]; then
+              echo "::error::$name version '$version' does not match tag v$tag"
+              fail=1
+            fi
+          done
+          exit $fail
+
   build:
     name: build ${{ matrix.target }}
+    needs: validate
     strategy:
       fail-fast: false
       matrix:
         include:
           - { target: aarch64-apple-darwin, os: macos-14 }
-          - { target: x86_64-apple-darwin, os: macos-13 }
+          - { target: x86_64-apple-darwin, os: macos-14 }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
@@ -140,7 +165,10 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
       - name: Verify crates package cleanly
-        run: cargo package --locked -p capy-api && cargo package --locked -p capy-ai
+        # capy-ai's dependency on capy-api only resolves once capy-api is on
+        # crates.io, so capy-ai is packaged with --no-verify here; cargo
+        # publish -p capy-ai runs full verification after the index wait.
+        run: cargo package --locked -p capy-api && cargo package --locked --no-verify -p capy-ai
 
       - name: Publish capy-api
         if: env.DRY_RUN != 'true' && env.CARGO_REGISTRY_TOKEN != ''
