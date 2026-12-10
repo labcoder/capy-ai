@@ -32,7 +32,7 @@ capy auth logout                # Remove stored key from config.toml
 
 capy config path                # Print config.toml path
 capy config show                # Print effective config (API key redacted as capy_***)
-capy config set <KEY> <VALUE>   # Set default_project or base_url (rejects api_key)
+capy config set <KEY> <VALUE>   # Set default_project, base_url, ui.density, ui.theme, or ui.splash
 
 capy doctor                     # Inspect config path, auth validity, terminal caps, and rex on PATH
 ```

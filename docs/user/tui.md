@@ -30,8 +30,10 @@ capy tui [OPTIONS]
 | `--view <captains|inbox|overview>` | Start in View 1 (`captains`, default), View 2 (`inbox`), or View 3 (`overview`) |
 | `--reduced-motion` | Disable `tachyonfx` transitions and breathing rail (also honors `CAPY_REDUCED_MOTION=1`) |
 | `--no-mouse` | Release SGR mouse capture on startup for native text selection |
-| `--images <auto|kitty|halfblocks|off>` | Inline image preview mode (also honors `CAPY_IMAGES`; `--no-osc` forces `halfblocks`/`off`) |
+| `--images <auto|kitty|halfblocks|dither|off>` | Inline image preview mode (also honors `CAPY_IMAGES`; `--no-osc` forces `halfblocks`/`off`) |
 | `--compact` | Use compact spacing and full-width transcript layout (overrides `[ui] density`) |
+| `--theme <auto|capy-warm|catppuccin|tokyo-night|charm-rose|mono>` | Color theme preset (overrides `[ui] theme`, keeps terminal backgrounds transparent) |
+| `--no-splash` | Skip the startup Capy 8x8 Bayer Braille welcome splash (also honors `CAPY_NO_SPLASH=1` and `[ui] splash`) |
 | `--no-osc` | Suppress OSC 7501 status, OSC 7577 resume, OSC 8 hyperlinks, and Kitty graphics |
 | `--no-color` | Monochrome chrome (also honors `NO_COLOR=1` and `CLICOLOR=0`) |
 | `--api-url <URL>` | Override API base URL (takes precedence over `CAPY_API_BASE_URL` and config) |
@@ -39,8 +41,10 @@ capy tui [OPTIONS]
 
 ### View 1 — Captains & Chat + Indented Crew Tree (`1`)
 
-- **Left rail:** lists Captains with live status dot, crew count `(N)`, and
-  non-double-counted attention badge `!K`, expandable into an indented crew tree
+- **Left rail:** lists Captains with their colored avatar badge (emoji or
+  tinted `[X]` monogram from `avatar.background`), live status dot, crew
+  count `(N)`, and non-double-counted attention badge `!K`, expandable into an
+  indented crew tree
   (`▾`/`▸`, `├─`, `└─`) populated from `GET /threads` (`captain.jamId`) and lazy
   `GET /captains/{id}/crew` on expand, plus an expandable **Standalone Threads**
   group for threads without a Captain.
@@ -50,8 +54,10 @@ capy tui [OPTIONS]
   mode pill (`Alt+D` / `F2`), model picker (`Alt+M` / `F3`), and explicit
   attach-chip upload confirmation.
 - **Captain Digest Inspector (`d`):** toggles a scrollable Markdown drawer
-  rendering the selected Captain's `NOTES.md` / `DIGEST.md` via
-  `GET /captains/{id}/digest` with a calm `150ms` `tachyonfx` ease-out fade
+  rendering the selected Captain's avatar badge (and lazy `avatar.image`
+  preview via Kitty / half-blocks / Bayer-dithered Braille when available) and
+  `NOTES.md` / `DIGEST.md` via `GET /captains/{id}/digest` with a calm
+  `150ms` `tachyonfx` ease-out fade
   (respecting `--reduced-motion` and terminal focus-out).
 - **Bounded snapshot freshness:** Captain and thread lists refresh every 30s
   while the terminal is focused (and on demand with `r`), displaying
@@ -76,9 +82,10 @@ capy tui [OPTIONS]
 
 ### View 3 — Snapshot Project Overview (`3`)
 
-- **Active Projects table:** lists accessible projects (`CODE`, `NAME`, total
-  snapshot threads, working threads, and attention count) derived from
-  `GET /projects` and the active snapshot's deduplicated thread tree.
+- **Active Projects table:** lists accessible projects with deterministic-hue
+  `[CODE]` pills, `NAME`, total snapshot threads, working threads, and
+  attention count derived from `GET /projects` and the active snapshot's
+  deduplicated thread tree.
 - **Open Issues by State:** groups open issues (`GET /issues?status=open`)
   under organization workflow states (`GET /issue-states`), preserving workflow
   order and keeping scrollable navigation (`j`/`k`/`PgUp`/`PgDn`/`Home`/`G`).
@@ -103,7 +110,7 @@ capy tui [OPTIONS]
 ## Launch: `capy attach <THREAD_ID>`
 
 ```sh
-capy attach <THREAD_ID> [--subagents] [--compact] [--images <auto|kitty|halfblocks|off>] [--reduced-motion] [--no-mouse] [--no-osc] [--no-color]
+capy attach <THREAD_ID> [--subagents] [--compact] [--theme <PRESET>] [--images <auto|kitty|halfblocks|dither|off>] [--reduced-motion] [--no-mouse] [--no-osc] [--no-color]
 ```
 
 Opens a focused single-thread pane with full OSC 7501 root + bounded child
@@ -170,9 +177,11 @@ When the chat composer is focused and its single-line input starts with `/`, a f
 | Command | Action |
 | --- | --- |
 | `/model [query]` | Open Model Picker (pre-filtered when `query` is provided) |
+| `/theme [auto\|capy-warm\|catppuccin\|tokyo-night\|charm-rose\|mono]` | Cycle or set color theme preset live |
+| `/splash [on\|off]` | Bring up the Capy 8x8 Bayer Braille splash (or enable/disable) |
 | `/compact` | Toggle `comfortable` / `compact` UI density |
 | `/density [comfortable\|compact]` | Set or toggle UI density |
-| `/images [auto\|kitty\|halfblocks\|off]` | Cycle or set inline image mode |
+| `/images [auto\|kitty\|halfblocks\|dither\|off]` | Cycle or set inline image mode |
 | `/delivery [steer\|interrupt\|queue]` | Cycle or set delivery mode |
 | `/subagents` | Toggle Subagents drawer |
 | `/tools` | Toggle expanded tool-call details |
@@ -192,6 +201,25 @@ Unless `--no-mouse` (or `Alt+X`) releases SGR mouse capture for native copy:
 - **`capy tui`:** click top view tabs (`[1]`, `[2]`, `[3]`) to switch views; click any sidebar Captain or crew thread row to open it immediately (click a Captain's `▸`/`▾` glyph or an already-selected Captain to toggle expand/collapse); click Inbox rows, inline reply box, Transcript, Composer, Subagents, or open Modal / Slash rows directly.
 - **`capy attach`:** click Transcript, Composer, Subagent drawer rows, or Modal / Slash rows directly.
 - **Wheel scrolling:** routes to whichever pane your cursor hovers over (Sidebar tree, Digest inspector, Inbox list, Subagents drawer, open Modal/Slash popup, Overview, or Transcript).
+
+## Themes, Captain avatars & Bayer Braille dither
+
+- **Theme presets (`--theme` / `/theme` / `capy config set ui.theme <preset>`):**
+  choose `auto` *(default)*, `capy-warm`, `catppuccin`, `tokyo-night`,
+  `charm-rose`, or `mono`. All presets preserve transparent terminal
+  backgrounds (`Color::Reset`) so Rex's glass/wallpaper shows through cleanly.
+- **Captain accent override:** when viewing a Captain with a hex
+  `avatar.background`, its header badge and active indicator softly tint with
+  that Captain's color (automatically disabled under `mono` or `--no-color`).
+- **8x8 Bayer Braille splash & empty-state backdrop:** `capy tui` displays a
+  brief (~650ms, instant-dismiss on any key or click) Bayer-dithered welcome
+  splash on interactive TTY startup (disable via `--no-splash`,
+  `CAPY_NO_SPLASH=1`, or `capy config set ui.splash false`; replay anytime
+  with `/splash`), and renders a calm `<= 8 fps` breathing Braille fabric
+  behind empty states (frozen static under `--reduced-motion` or focus-out).
+- **Dithered image fallback (`--images dither`):** renders inline images and
+  Captain avatar URLs using 5-level hue-preserving 8x8 Bayer Braille dithering
+  when Kitty Graphics are unavailable or `dither` mode is chosen.
 
 ## Density & visual layout
 
