@@ -19,6 +19,24 @@ pub fn render(
     theme: Theme,
     reduced_motion: bool,
 ) {
+    render_with_focus(
+        frame,
+        area,
+        state,
+        theme,
+        reduced_motion,
+        state.focus == Focus::Composer,
+    );
+}
+
+pub(crate) fn render_with_focus(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AttachState,
+    theme: Theme,
+    reduced_motion: bool,
+    focused: bool,
+) {
     let (chip_area, box_area) = if state.pending_chips.is_empty() {
         (None, area)
     } else {
@@ -32,8 +50,6 @@ pub fn render(
     if let Some(c_area) = chip_area {
         render_chips(frame, c_area, state, theme, reduced_motion);
     }
-
-    let focused = state.focus == Focus::Composer;
     let delivery = delivery_label(&state.delivery);
     let model_suffix = state
         .active_model_label()

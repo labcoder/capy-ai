@@ -205,6 +205,14 @@ impl AttachState {
         }
     }
 
+    /// Creates initial state pre-seeded with cached thread metadata for 0ms switches.
+    pub(crate) fn from_thread_preview(thread: Thread, mouse_captured: bool) -> Self {
+        let mut state = Self::new(thread.id.clone(), false, mouse_captured);
+        state.record_known_model(thread.last_model_id.as_deref());
+        state.thread = Some(thread);
+        state
+    }
+
     /// Returns the transcript reducer currently visible in the main pane.
     pub fn active_reducer(&self) -> &TranscriptReducer {
         self.subagent_reducer.as_ref().unwrap_or(&self.reducer)

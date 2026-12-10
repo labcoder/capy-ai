@@ -1,54 +1,127 @@
-# `capy attach` live TUI guide
+# `capy` TUI guide (`capy tui` & `capy attach`)
 
-`capy attach <THREAD_ID>` opens a single-thread live terminal workspace designed
-to sit cleanly in a split next to your editor (or full-screen on Rex iOS).
+`capy` ships two full-featured interactive terminal UIs that share the same
+monochrome craftsmanship, focus-modal keymap, safe paste attachments, and `1+1`
+SSE stream budget:
 
-## Launch
+- **`capy tui`** — full-screen Mission Control: Captains & expandable indented
+  crew tree, live chat, Captain Digest inspector (`NOTES.md` / `DIGEST.md`),
+  and a unified Needs-You Inbox.
+- **`capy attach <THREAD_ID>`** — compact single-thread live pane designed to
+  sit in a split next to your editor (or full-screen on Rex iOS).
+
+Both commands require an interactive TTY on stdin and stdout. Running them in a
+pipe or combining them with `--json` / `--quiet` exits cleanly with code `2`
+without entering raw mode.
+
+---
+
+## Launch: `capy tui` (Mission Control)
 
 ```sh
-capy attach <THREAD_ID> [OPTIONS]
+capy tui [OPTIONS]
 ```
 
 | Flag | Purpose |
 | --- | --- |
-| `--subagents` | Start with the subagents drawer expanded |
-| `--reduced-motion` | Disable `tachyonfx` transitions and the breathing streaming rail (also honors `CAPY_REDUCED_MOTION=1`) |
-| `--no-mouse` | Start with SGR mouse capture released for native terminal text selection |
+| `--project <CODE|ID>` | Scope Captains, crew tree, and Inbox to one project |
+| `--captain <ID|NAME>` | Pre-select and expand a Captain by `jam_...` ID or unambiguous name |
+| `--thread <ID>` | Pre-select and open a specific thread in live Chat |
+| `--view <captains|inbox>` | Start in View 1 (`captains`, default) or View 2 (`inbox`) |
+| `--reduced-motion` | Disable `tachyonfx` transitions and breathing rail (also honors `CAPY_REDUCED_MOTION=1`) |
+| `--no-mouse` | Release SGR mouse capture on startup for native text selection |
 | `--no-osc` | Suppress OSC 7501 status, OSC 7577 resume, and OSC 8 hyperlinks |
 | `--no-color` | Monochrome chrome (also honors `NO_COLOR=1` and `CLICOLOR=0`) |
+| `--api-url <URL>` | Override API base URL (takes precedence over `CAPY_API_BASE_URL` and config) |
+| `--timeout <SECS>` | Override per-read HTTP socket timeout (`>= 1` second) |
 
-`capy attach` requires an interactive TTY on both stdin and stdout. Running it in
-a pipe or combining it with `--json` / `--quiet` exits cleanly with code `2`
-without entering raw mode.
+### View 1 — Captains & Chat + Indented Crew Tree (`1`)
+
+- **Left rail:** lists Captains with live status dot, crew count `(N)`, and
+  non-double-counted attention badge `!K`, expandable into an indented crew tree
+  (`▾`/`▸`, `├─`, `└─`) populated from `GET /threads` (`captain.jamId`) and lazy
+  `GET /captains/{id}/crew` on expand, plus an expandable **Standalone Threads**
+  group for threads without a Captain.
+- **Right pane:** live single-thread chat reusing `capy attach`'s Markdown
+  transcript, calm `<= 8 fps` breathing streaming rail (`▍` → `│`), collapsible
+  tool-call pills (`t`), subagents drawer (`s`), multiline composer, delivery
+  mode pill (`Alt+D` / `F2`), model picker (`Alt+M` / `F3`), and explicit
+  attach-chip upload confirmation.
+- **Captain Digest Inspector (`d`):** toggles a scrollable Markdown drawer
+  rendering the selected Captain's `NOTES.md` / `DIGEST.md` via
+  `GET /captains/{id}/digest` with a calm `150ms` `tachyonfx` ease-out fade
+  (respecting `--reduced-motion` and terminal focus-out).
+- **Bounded snapshot freshness:** Captain and thread lists refresh every 30s
+  while the terminal is focused (and on demand with `r`), displaying
+  `refreshed Xs ago` in the top bar. Switching threads is instant (`0ms`) and
+  immediately cancels the previous thread's SSE stream.
+
+### View 2 — Needs-You Inbox (`2`)
+
+- Unified client-filtered queue across visible Captains, crew, and standalone
+  threads where `needsYou == true`, showing Captain attribution, exact ask kind,
+  and sanitized ask text.
+- Handles every `ThreadAsk.kind` (`conversation`, `environment`, `mcp`,
+  `credits`, `desktop`, `feedback`, `terminal`, and forward-compatible unknown
+  kinds), tolerating nullable `text` and `causeKey`.
+- **`conversation` asks:** press `i` to reply inline directly from the Inbox.
+  After sending, the item displays **`Reply sent — refreshing…`** until a
+  thread refetch confirms `needsYou == false`.
+- **Non-conversation gates:** display the exact gate badge and sanitized text
+  with a clickable OSC 8 `Open in capy.ai [o]` link and `o` browser fallback.
+- Press `Enter` on any Inbox item to jump straight into View 1 live Chat for
+  that thread.
+
+### Terminal protocols in `capy tui`
+
+- **OSC 7501 (root-only):** emits a single root status summary across unique
+  visible threads (total needs-you / working / failed / idle) without publishing
+  child thread IDs, so concurrent `capy attach` panes never collide.
+- **OSC 7577 (resume):** registers a safe, read-only resume command (`capy tui`
+  plus `--project <P>` when scoped) signed with `SHA-256(body + ":" + $OSC7577_TOKEN)`
+  and clears both OSC 7501 and OSC 7577 on intentional exit.
+
+---
+
+## Launch: `capy attach <THREAD_ID>`
+
+```sh
+capy attach <THREAD_ID> [--subagents] [--reduced-motion] [--no-mouse] [--no-osc] [--no-color]
+```
+
+Opens a focused single-thread pane with full OSC 7501 root + bounded child
+subagent reporting (up to 32 records) and read-only OSC 7577 resume.
+
+---
 
 ## Focus-modal keybindings
 
-Keys are routed strictly by the active focus pane (`Transcript`, `Composer`,
-`Subagents`, or `Modal`). While the **Composer** is focused, printable keys
-(`j`, `k`, `q`, `1-5`, `Tab`) and Emacs editing chords (`Ctrl+D`, `Ctrl+K`,
-`Ctrl+A`, `Ctrl+E`) stay literal inside the editor.
+Keys are routed strictly by active focus (`Sidebar`, `Transcript`, `Composer`,
+`Subagents`, `Digest`, or `Modal`). While the **Composer** is focused (in chat
+or Inbox inline reply), printable keys (`1`, `2`, `d`, `s`, `r`, `j`, `k`, `q`,
+`b`, `o`, `Tab`) and Emacs editing chords (`Ctrl+D`, `Ctrl+K`, `Ctrl+A`,
+`Ctrl+E`) stay literal inside the editor.
 
-### Navigation (`Transcript` / `Subagents`)
+### Navigation (`Sidebar` / `Transcript` / `Subagents` / `Digest`)
 
 | Key | Action |
 | --- | --- |
-| `i` / `Tab` | Focus Composer |
-| `j` / `k` / `↑` / `↓` | Scroll transcript (disables auto-follow and shows `[↓ Follow]`) |
-| `PgUp` / `PgDn` / `Space` | Page scroll |
-| `g` / `Home` | Jump to top |
-| `G` / `End` | Jump to bottom and re-enable auto-follow |
+| `1` / `2` | Switch between Captains & Chat (`1`) and Needs-You Inbox (`2`) (`capy tui`) |
+| `j` / `k` / `↑` / `↓` | Move cursor in tree/inbox/subagents or scroll transcript/digest |
+| `Space` / `←` / `→` | Expand or collapse Captain crew subtree or Standalone group (`capy tui`) |
+| `Enter` | Open highlighted thread in live Chat (or focus selected subagent) |
+| `b` / `Esc` | Return from Chat to Tree/List (`capy tui`), or close drawer/modal |
+| `i` / `Tab` | Focus Composer (in View 1 Chat or View 2 `conversation` Inbox reply) |
+| `d` | Toggle Captain Digest inspector drawer (`capy tui`) |
 | `s` | Toggle Subagents drawer |
 | `t` | Expand or collapse committed tool-call details |
-| `o` | Open the thread URL (`https://capy.ai/thread/<id>`) in your browser |
-| `r` | Refresh thread metadata and subagents |
+| `PgUp` / `PgDn` / `g` / `G` | Page scroll / jump top / follow bottom |
+| `o` | Open the selected thread (`https://capy.ai/thread/<id>`) in your browser |
+| `r` | Refresh snapshot, active thread, subagents, and open digest |
 | `Ctrl+P` / `:` | Open Command Palette |
 | `?` | Toggle keybindings help overlay |
 | `Alt+X` | Toggle SGR mouse capture for native text copy |
 | `q` / `Ctrl+C` | Exit cleanly (clears OSC 7501 and OSC 7577) |
-
-Inside the **Subagents** drawer, use `j` / `k` (or `↑` / `↓`) and press `Enter`
-to focus the root thread or a single subagent's live stream. Press `Esc` in the
-transcript to return to the root thread.
 
 ### Composer (`Composer` focus)
 
@@ -59,24 +132,20 @@ transcript to return to the root thread.
 | `Alt+D` | `F2` | Cycle delivery mode (`steer` → `interrupt` → `queue`) |
 | `Alt+M` | `F3` | Open Model Picker (filter known models or type a custom model ID) |
 | `Alt+X` | `--no-mouse` | Toggle mouse capture |
-| `Esc` | `Esc` | Cancel pending attachment chip (pasting raw path text), or return to Transcript |
+| `Esc` | `Esc` | Cancel pending attachment chip (pasting raw path text), or leave Composer |
 
 ## Delivery modes
 
-Messages sent from the composer always send an explicit `delivery` field and an
+Messages sent from either TUI always include an explicit `delivery` field and an
 idempotent `clientKey`:
 
 - **`steer`** *(default)* — guides the active run without aborting in-flight tool work.
 - **`interrupt`** — interrupts the current turn and starts immediately on your message.
 - **`queue`** — queues the message to run after the current turn settles.
 
-Cycle modes at any time with `Alt+D` or `F2`. The active mode is shown in the
-composer border (`[steer]`, `[interrupt]`, `[queue]`).
-
 ## Safe paste attachments
 
-Pasting or dragging a local file path into `capy attach` **never uploads
-silently**:
+Pasting or dragging a local file path **never uploads silently**:
 
 1. Bracketed paste detects an existing regular file path (handling quoted or
    shell-escaped spaces) and adds an unconfirmed chip above the composer:
@@ -86,25 +155,14 @@ silently**:
 3. Once uploaded (`✓ 📎 screenshot.png`), press `Enter` to send your message
    with the attachment.
 
-## Honest ask banners
+## Narrow viewports (`< 80` cols / Rex iOS)
 
-When a thread reports `needsYou: true`:
+Below 80 columns (tested down to `40x14`), both TUIs adapt automatically:
 
-- **`conversation` asks** let you reply directly from the composer. After
-  sending, the banner displays `Reply sent — refreshing…` until a thread refetch
-  confirms `needsYou == false`.
-- **Non-conversation gates** (`environment`, `mcp`, `credits`, `desktop`,
-  `feedback`, `terminal`, and future unknown kinds) display the sanitized gate
-  badge and text alongside a clickable OSC 8 link and `o` shortcut to open the
-  thread in `capy.ai`.
-
-## Narrow viewports (Rex iOS)
-
-Below 80 columns, `capy attach` automatically adapts:
-
-- The header keeps the status dot, title, credits (`X.XX credits`), subagent
-  count, and active badges while trimming secondary chrome.
-- The subagents drawer stacks vertically above the transcript instead of
-  splitting horizontally, keeping Markdown lines readable.
-- All motion timers pause automatically when the terminal loses focus
-  (`CSI ?1004`), idling at **0 FPS** to save battery.
+- `capy tui` collapses its 2-column split into a clean single-column view
+  (Tree/List OR active Chat, switching smoothly via `Enter` → Chat and
+  `Esc`/`b` → List), and stacks the Inbox list above the detail/reply box.
+- `capy attach` trims secondary header metadata and stacks the subagents drawer
+  above the transcript.
+- Terminal focus-out (`CSI ?1004`) pauses all `tachyonfx` motion and snapshot
+  refresh timers, idling at **0 FPS** to preserve battery.

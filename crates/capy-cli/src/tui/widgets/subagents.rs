@@ -12,7 +12,16 @@ use crate::tui::state::{AttachState, short_id, subagent_status_label};
 use crate::tui::theme::Theme;
 
 pub fn render(frame: &mut Frame<'_>, area: Rect, state: &AttachState, theme: Theme) {
-    let focused = state.focus == Focus::Subagents;
+    render_with_focus(frame, area, state, theme, state.focus == Focus::Subagents);
+}
+
+pub(crate) fn render_with_focus(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AttachState,
+    theme: Theme,
+    focused: bool,
+) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)

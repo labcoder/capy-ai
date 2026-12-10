@@ -1,0 +1,822 @@
+//! Pure synchronous TEA state machine for `capy tui` Mission Control.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use capy_api::models::{
+    Captain, CaptainDigest, DeliveryMode, Message, MessageFile, Subagent, Thread, ThreadAskKind,
+    ThreadStatus,
+};
+use capy_api::stream::StreamFrame;
+use crossterm::event::KeyEvent;
+use ratatui::style::Style;
+use ratatui_textarea::TextArea;
+
+use crate::term::osc7501::{BlockedKind, StatusRecord};
+use crate::tui::keymap::Focus;
+use crate::tui::mission::MissionView;
+use crate::tui::mission::actions::{apply_key_action, apply_mouse_scroll, apply_paste};
+use crate::tui::mission::digest::{DigestLoadStatus, DigestState};
+use crate::tui::mission::inbox::{InboxItem, build_inbox_items};
+use crate::tui::mission::keymap::{MissionFocus, map_mission_key};
+use crate::tui::mission::tree::CrewTree;
+use crate::tui::modal::filtered_models;
+use crate::tui::osc_sync::build_mission_osc7501_record;
+use crate::tui::state::{
+    AskReplyState, AttachAction, AttachEffect, AttachState, StreamHealth, delivery_label,
+    reduce as reduce_attach, short_id,
+};
+use crate::tui::widgets::NARROW_BREAKPOINT;
+
+pub use crate::tui::mission::modal::{
+    MissionModal, MissionPaletteCommand, filtered_mission_commands,
+};
+
+/// Active pane when terminal width is below 80 columns (Rex iOS / narrow split).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NarrowPane {
+    #[default]
+    List,
+    Chat,
+}
+
+/// Aggregate status summary across unique visible Mission Control threads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MissionSummary {
+    pub working: usize,
+    pub needs_you: usize,
+    pub failed: usize,
+    pub idle: usize,
+    pub top_blocked_kind: Option<BlockedKind>,
+}
+
+impl MissionSummary {
+    /// Converts this aggregate summary into a root-only OSC 7501 record.
+    pub fn to_osc7501_record(self) -> StatusRecord {
+        build_mission_osc7501_record(
+            self.working,
+            self.needs_you,
+            self.failed,
+            self.idle,
+            self.top_blocked_kind,
+        )
+    }
+}
+
+/// Synchronous input events handled by [`reduce`].
+#[derive(Debug, Clone)]
+pub enum MissionAction {
+    Key(KeyEvent),
+    Paste(String),
+    MouseScrollUp(u16),
+    MouseScrollDown(u16),
+    FocusChanged(bool),
+    Resize(u16, u16),
+    SnapshotLoaded {
+        captains: Vec<Captain>,
+        threads: Vec<Thread>,
+    },
+    SnapshotFailed(String),
+    CrewLoaded {
+        captain_id: String,
+        crew: Vec<Thread>,
+    },
+    CrewLoadFailed {
+        captain_id: String,
+        error: String,
+    },
+    DigestLoaded {
+        captain_id: String,
+        digest: CaptainDigest,
+    },
+    DigestLoadFailed {
+        captain_id: String,
+        error: String,
+    },
+    ThreadLoaded {
+        thread_id: String,
+        thread: Box<Thread>,
+        messages: Vec<Message>,
+        subagents: Vec<Subagent>,
+    },
+    ThreadRefreshed {
+        thread_id: String,
+        thread: Box<Thread>,
+    },
+    SubagentsRefreshed {
+        thread_id: String,
+        subagents: Vec<Subagent>,
+    },
+    ThreadStreamFrames {
+        thread_id: String,
+        frames: Vec<StreamFrame>,
+    },
+    ThreadStreamHealth {
+        thread_id: String,
+        health: StreamHealth,
+    },
+    SubagentLoaded {
+        thread_id: String,
+        subagent_id: String,
+        messages: Vec<Message>,
+    },
+    SubagentStreamFrames {
+        thread_id: String,
+        subagent_id: String,
+        frames: Vec<StreamFrame>,
+    },
+    ChipUploaded {
+        thread_id: String,
+        chip_id: u64,
+        file: MessageFile,
+    },
+    ChipUploadFailed {
+        thread_id: String,
+        chip_id: u64,
+        error: String,
+    },
+    MessageSent {
+        thread_id: String,
+        receipt_id: String,
+        deduped: bool,
+        was_conversation_ask: bool,
+    },
+    MessageSendFailed {
+        thread_id: String,
+        error: String,
+    },
+    InboxReplySent {
+        thread_id: String,
+        receipt_id: String,
+    },
+    InboxReplyFailed {
+        thread_id: String,
+        error: String,
+    },
+    InterruptSent(String),
+    InterruptFailed(String),
+    Tick,
+    FreshnessUpdated(u64),
+}
+
+/// Async/IO side effects emitted by [`reduce`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MissionEffect {
+    RefreshSnapshot,
+    LoadCaptainCrew(String),
+    LoadCaptainDigest(String),
+    FocusThread(String),
+    FocusSubagentStream {
+        thread_id: String,
+        subagent_id: Option<String>,
+    },
+    SendMessage {
+        thread_id: String,
+        text: String,
+        files: Vec<MessageFile>,
+        delivery: DeliveryMode,
+        model: Option<String>,
+        client_key: String,
+        was_conversation_ask: bool,
+    },
+    SendInboxReply {
+        thread_id: String,
+        text: String,
+        delivery: DeliveryMode,
+        client_key: String,
+    },
+    UploadFile {
+        thread_id: String,
+        chip_id: u64,
+        path: PathBuf,
+    },
+    RefreshThread(String),
+    RefreshActiveAll(String),
+    InterruptThread(String),
+    SetMouseCapture(bool),
+    OpenUrl(String),
+    TriggerModalMotion,
+    TriggerDrawerMotion,
+    ClearModalMotion,
+    SyncOsc7501,
+}
+
+/// Complete synchronous UI state for `capy tui` Mission Control.
+#[allow(clippy::struct_excessive_bools)]
+pub struct MissionState {
+    pub project_label: Option<String>,
+    pub view: MissionView,
+    pub focus: MissionFocus,
+    pub prev_focus: MissionFocus,
+    pub narrow_pane: NarrowPane,
+    pub viewport_width: u16,
+    pub tree: CrewTree,
+    pub digest: DigestState,
+    pub active_thread_id: Option<String>,
+    pub chat: Option<AttachState>,
+    pub inbox_cursor: usize,
+    pub inbox_composer: TextArea<'static>,
+    pub inbox_sending: bool,
+    pub inbox_reply_states: BTreeMap<String, AskReplyState>,
+    pub modal: Option<MissionModal>,
+    pub delivery: DeliveryMode,
+    pub mouse_captured: bool,
+    pub window_focused: bool,
+    pub refreshing_snapshot: bool,
+    pub refreshed_secs_ago: u64,
+    pub status_toast: Option<String>,
+    pub should_quit: bool,
+    pub dirty: bool,
+}
+
+impl MissionState {
+    /// Creates a new Mission Control state for `view` and `mouse_captured`.
+    pub fn new(view: MissionView, project_label: Option<String>, mouse_captured: bool) -> Self {
+        let mut inbox_composer = TextArea::default();
+        inbox_composer.set_cursor_line_style(Style::default());
+        Self {
+            project_label,
+            view,
+            focus: MissionFocus::Sidebar,
+            prev_focus: MissionFocus::Sidebar,
+            narrow_pane: NarrowPane::List,
+            viewport_width: 120,
+            tree: CrewTree::new(),
+            digest: DigestState::default(),
+            active_thread_id: None,
+            chat: None,
+            inbox_cursor: 0,
+            inbox_composer,
+            inbox_sending: false,
+            inbox_reply_states: BTreeMap::new(),
+            modal: None,
+            delivery: DeliveryMode::Steer,
+            mouse_captured,
+            window_focused: true,
+            refreshing_snapshot: false,
+            refreshed_secs_ago: 0,
+            status_toast: None,
+            should_quit: false,
+            dirty: true,
+        }
+    }
+
+    /// Returns `true` when rendering in single-column narrow mode (`< 80` cols).
+    pub const fn is_narrow(&self) -> bool {
+        self.viewport_width < NARROW_BREAKPOINT
+    }
+
+    /// Returns `true` when the active chat pane is currently streaming tokens or tool calls.
+    pub fn is_streaming(&self) -> bool {
+        self.view == MissionView::Captains
+            && self.chat.as_ref().is_some_and(AttachState::is_streaming)
+    }
+
+    /// Returns `true` when the active chat composer has an unconfirmed paste attach chip.
+    pub fn has_unconfirmed_chip(&self) -> bool {
+        self.view == MissionView::Captains
+            && self
+                .chat
+                .as_ref()
+                .is_some_and(AttachState::has_unconfirmed_chip)
+    }
+
+    /// Builds the deduplicated Needs-You Inbox list.
+    pub fn inbox_items(&self) -> Vec<InboxItem> {
+        build_inbox_items(&self.tree, &self.inbox_reply_states)
+    }
+
+    /// Computes the deduplicated thread summary used for root-only OSC 7501 emission.
+    pub fn summary(&self) -> MissionSummary {
+        let mut summary = MissionSummary::default();
+        for thread in self.tree.all_visible_threads() {
+            if thread.needs_you {
+                summary.needs_you += 1;
+                if summary.top_blocked_kind.is_none() {
+                    summary.top_blocked_kind = Some(blocked_kind_for_thread(&thread));
+                }
+            } else {
+                match thread.status {
+                    ThreadStatus::Working | ThreadStatus::Waiting => summary.working += 1,
+                    ThreadStatus::Failed => summary.failed += 1,
+                    ThreadStatus::Idle | ThreadStatus::Archived | ThreadStatus::Unknown(_) => {
+                        summary.idle += 1;
+                    }
+                }
+            }
+        }
+        summary
+    }
+
+    /// Human-readable snapshot freshness indicator for the top bar.
+    pub fn freshness_label(&self) -> String {
+        if self.refreshing_snapshot {
+            "refreshing…".to_owned()
+        } else if self.refreshed_secs_ago == 0 {
+            "refreshed just now".to_owned()
+        } else {
+            format!("refreshed {}s ago", self.refreshed_secs_ago)
+        }
+    }
+
+    /// Immediately switches the active live chat pane to `thread_id` (0ms state swap).
+    pub fn activate_thread(&mut self, thread_id: &str, effects: &mut Vec<MissionEffect>) {
+        if self.active_thread_id.as_deref() == Some(thread_id) && self.chat.is_some() {
+            return;
+        }
+
+        let prev_delivery = self.delivery.clone();
+        let prev_expand_tools = self.chat.as_ref().is_some_and(|c| c.expand_tools);
+        let prev_models = self
+            .chat
+            .as_ref()
+            .map(|c| c.known_models.clone())
+            .unwrap_or_default();
+
+        let mut next_chat = match self.tree.find_thread(thread_id) {
+            Some(preview) => AttachState::from_thread_preview(preview, self.mouse_captured),
+            None => AttachState::new(thread_id, false, self.mouse_captured),
+        };
+        next_chat.delivery = prev_delivery;
+        next_chat.expand_tools = prev_expand_tools;
+        for m in prev_models {
+            next_chat.record_known_model(Some(&m));
+        }
+        if self.inbox_reply_states.get(thread_id) == Some(&AskReplyState::RefreshingAfterReply) {
+            next_chat.ask_reply_state = AskReplyState::RefreshingAfterReply;
+        }
+
+        self.active_thread_id = Some(thread_id.to_owned());
+        self.chat = Some(next_chat);
+        self.dirty = true;
+        effects.push(MissionEffect::FocusThread(thread_id.to_owned()));
+    }
+
+    /// Resolves the Captain ID relevant to the current cursor or active chat thread.
+    pub fn target_captain_for_digest(&self) -> Option<(String, String)> {
+        if self.focus == MissionFocus::Sidebar
+            && let Some(row) = self.tree.selected_row()
+            && let Some(cap_id) = row.captain_id()
+        {
+            let name = self
+                .tree
+                .captain_name(cap_id)
+                .unwrap_or("Captain")
+                .to_owned();
+            return Some((cap_id.to_owned(), name));
+        }
+        if let Some(chat) = &self.chat {
+            if let Some(name) = self.tree.captain_name(&chat.thread_id) {
+                return Some((chat.thread_id.clone(), name.to_owned()));
+            }
+            if let Some(cap) = chat.thread.as_ref().and_then(|t| t.captain.as_ref()) {
+                return Some((cap.jam_id.clone(), cap.name.clone()));
+            }
+        }
+        if let Some(row) = self.tree.selected_row()
+            && let Some(cap_id) = row.captain_id()
+        {
+            let name = self
+                .tree
+                .captain_name(cap_id)
+                .unwrap_or("Captain")
+                .to_owned();
+            return Some((cap_id.to_owned(), name));
+        }
+        None
+    }
+
+    /// Returns the filtered model choices for the Model Picker modal.
+    pub fn filtered_models(&self, query: &str) -> Vec<String> {
+        let known = self
+            .chat
+            .as_ref()
+            .map_or(&[][..], |c| c.known_models.as_slice());
+        filtered_models(known, query)
+    }
+
+    pub(crate) fn clamp_inbox_cursor(&mut self) {
+        let count = self.inbox_items().len();
+        if count == 0 {
+            self.inbox_cursor = 0;
+        } else if self.inbox_cursor >= count {
+            self.inbox_cursor = count - 1;
+        }
+    }
+
+    pub(crate) fn open_modal(&mut self, modal: MissionModal, effects: &mut Vec<MissionEffect>) {
+        if self.focus != MissionFocus::Modal {
+            self.prev_focus = self.focus;
+        }
+        self.modal = Some(modal);
+        self.focus = MissionFocus::Modal;
+        self.dirty = true;
+        effects.push(MissionEffect::TriggerModalMotion);
+    }
+
+    pub(crate) fn close_modal(&mut self, effects: &mut Vec<MissionEffect>) {
+        self.modal = None;
+        self.focus = self.prev_focus;
+        self.dirty = true;
+        effects.push(MissionEffect::ClearModalMotion);
+    }
+
+    pub(crate) fn cycle_delivery(&mut self) {
+        self.delivery = match self.delivery {
+            DeliveryMode::Steer => DeliveryMode::Interrupt,
+            DeliveryMode::Interrupt => DeliveryMode::Queue,
+            DeliveryMode::Queue | DeliveryMode::Unknown(_) => DeliveryMode::Steer,
+        };
+        if let Some(chat) = &mut self.chat {
+            chat.delivery = self.delivery.clone();
+        }
+        self.status_toast = Some(format!("Delivery mode: {}", delivery_label(&self.delivery)));
+        self.dirty = true;
+    }
+}
+
+/// Pure TEA reducer for `capy tui` Mission Control.
+#[allow(clippy::too_many_lines)]
+pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEffect> {
+    let mut effects = Vec::new();
+
+    match action {
+        MissionAction::Key(key) => {
+            let mapped =
+                map_mission_key(state.focus, state.view, key, state.has_unconfirmed_chip());
+            apply_key_action(state, mapped, &mut effects);
+        }
+        MissionAction::Paste(raw) => apply_paste(state, raw),
+        MissionAction::MouseScrollUp(lines) => apply_mouse_scroll(state, true, lines),
+        MissionAction::MouseScrollDown(lines) => apply_mouse_scroll(state, false, lines),
+        MissionAction::FocusChanged(focused) => {
+            state.window_focused = focused;
+            state.dirty = true;
+        }
+        MissionAction::Resize(w, h) => {
+            state.viewport_width = w;
+            if let Some(chat) = &mut state.chat {
+                let _ = reduce_attach(chat, AttachAction::Resize(w, h));
+            }
+            state.dirty = true;
+        }
+        MissionAction::SnapshotLoaded { captains, threads } => {
+            state.refreshing_snapshot = false;
+            state.refreshed_secs_ago = 0;
+            state.tree.apply_snapshot(captains, threads);
+            let cleared: Vec<String> = state
+                .inbox_reply_states
+                .keys()
+                .filter(|id| state.tree.find_thread(id).is_some_and(|t| !t.needs_you))
+                .cloned()
+                .collect();
+            for id in cleared {
+                state.inbox_reply_states.remove(&id);
+            }
+            if let Some(active_id) = state.active_thread_id.clone()
+                && let Some(fresh) = state.tree.find_thread(&active_id)
+            {
+                forward_attach(
+                    state,
+                    &active_id,
+                    AttachAction::ThreadRefreshed(Box::new(fresh)),
+                    &mut effects,
+                );
+            }
+            state.clamp_inbox_cursor();
+            state.dirty = true;
+            effects.push(MissionEffect::SyncOsc7501);
+        }
+        MissionAction::SnapshotFailed(err) => {
+            state.refreshing_snapshot = false;
+            state.status_toast = Some(format!("Snapshot refresh failed: {err}"));
+            state.dirty = true;
+        }
+        MissionAction::CrewLoaded { captain_id, crew } => {
+            state.tree.apply_captain_crew(&captain_id, crew);
+            state.clamp_inbox_cursor();
+            state.dirty = true;
+            effects.push(MissionEffect::SyncOsc7501);
+        }
+        MissionAction::CrewLoadFailed { captain_id, error } => {
+            state.tree.mark_crew_load_failed(&captain_id);
+            state.status_toast = Some(format!("Crew load failed: {error}"));
+            state.dirty = true;
+        }
+        MissionAction::DigestLoaded { captain_id, digest } => {
+            state
+                .digest
+                .cache
+                .insert(captain_id, DigestLoadStatus::Loaded(digest));
+            state.dirty = true;
+        }
+        MissionAction::DigestLoadFailed { captain_id, error } => {
+            state
+                .digest
+                .cache
+                .insert(captain_id, DigestLoadStatus::Failed(error));
+            state.dirty = true;
+        }
+        MissionAction::ThreadLoaded {
+            thread_id,
+            thread,
+            messages,
+            subagents,
+        } => {
+            state.tree.update_thread(&thread);
+            if !thread.needs_you {
+                state.inbox_reply_states.remove(&thread_id);
+            }
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::InitialLoaded {
+                    thread,
+                    messages,
+                    subagents,
+                },
+                &mut effects,
+            );
+            state.clamp_inbox_cursor();
+            effects.push(MissionEffect::SyncOsc7501);
+        }
+        MissionAction::ThreadRefreshed { thread_id, thread } => {
+            state.tree.update_thread(&thread);
+            if !thread.needs_you {
+                state.inbox_reply_states.remove(&thread_id);
+            }
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::ThreadRefreshed(thread),
+                &mut effects,
+            );
+            state.clamp_inbox_cursor();
+            state.dirty = true;
+            effects.push(MissionEffect::SyncOsc7501);
+        }
+        MissionAction::SubagentsRefreshed {
+            thread_id,
+            subagents,
+        } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::SubagentsRefreshed(subagents),
+                &mut effects,
+            );
+        }
+        MissionAction::ThreadStreamFrames { thread_id, frames } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::StreamFrames(frames),
+                &mut effects,
+            );
+        }
+        MissionAction::ThreadStreamHealth { thread_id, health } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::StreamHealthChanged(health),
+                &mut effects,
+            );
+        }
+        MissionAction::SubagentLoaded {
+            thread_id,
+            subagent_id,
+            messages,
+        } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::SubagentLoaded {
+                    subagent_id,
+                    messages,
+                },
+                &mut effects,
+            );
+        }
+        MissionAction::SubagentStreamFrames {
+            thread_id,
+            subagent_id,
+            frames,
+        } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::SubagentStreamFrames {
+                    subagent_id,
+                    frames,
+                },
+                &mut effects,
+            );
+        }
+        MissionAction::ChipUploaded {
+            thread_id,
+            chip_id,
+            file,
+        } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::ChipUploaded { chip_id, file },
+                &mut effects,
+            );
+        }
+        MissionAction::ChipUploadFailed {
+            thread_id,
+            chip_id,
+            error,
+        } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::ChipUploadFailed { chip_id, error },
+                &mut effects,
+            );
+        }
+        MissionAction::MessageSent {
+            thread_id,
+            receipt_id,
+            deduped,
+            was_conversation_ask,
+        } => {
+            if was_conversation_ask {
+                state
+                    .inbox_reply_states
+                    .insert(thread_id.clone(), AskReplyState::RefreshingAfterReply);
+            }
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::MessageSent {
+                    receipt_id,
+                    deduped,
+                    was_conversation_ask,
+                },
+                &mut effects,
+            );
+        }
+        MissionAction::MessageSendFailed { thread_id, error } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::MessageSendFailed(error),
+                &mut effects,
+            );
+        }
+        MissionAction::InboxReplySent {
+            thread_id,
+            receipt_id,
+        } => {
+            state.inbox_sending = false;
+            state
+                .inbox_reply_states
+                .insert(thread_id.clone(), AskReplyState::RefreshingAfterReply);
+            if let Some(chat) = &mut state.chat
+                && chat.thread_id == thread_id
+            {
+                chat.ask_reply_state = AskReplyState::RefreshingAfterReply;
+            }
+            state.status_toast = Some(format!(
+                "Reply sent ({}) — refreshing…",
+                short_id(&receipt_id)
+            ));
+            state.dirty = true;
+            effects.push(MissionEffect::RefreshThread(thread_id));
+        }
+        MissionAction::InboxReplyFailed { error, .. } => {
+            state.inbox_sending = false;
+            state.status_toast = Some(format!("Reply failed: {error}"));
+            state.dirty = true;
+        }
+        MissionAction::InterruptSent(thread_id) => {
+            state.status_toast = Some("Interrupt requested".to_owned());
+            state.dirty = true;
+            effects.push(MissionEffect::RefreshThread(thread_id));
+        }
+        MissionAction::InterruptFailed(err) => {
+            state.status_toast = Some(format!("Interrupt failed: {err}"));
+            state.dirty = true;
+        }
+        MissionAction::Tick => {
+            if let Some(chat) = &mut state.chat
+                && chat.is_streaming()
+            {
+                chat.spinner_tick = chat.spinner_tick.wrapping_add(1);
+            }
+        }
+        MissionAction::FreshnessUpdated(secs) => {
+            if state.refreshed_secs_ago != secs {
+                state.refreshed_secs_ago = secs;
+                state.dirty = true;
+            }
+        }
+    }
+
+    effects
+}
+
+pub(crate) fn forward_attach(
+    state: &mut MissionState,
+    thread_id: &str,
+    action: AttachAction,
+    effects: &mut Vec<MissionEffect>,
+) {
+    let Some(chat) = &mut state.chat else {
+        return;
+    };
+    if chat.thread_id != thread_id {
+        return;
+    }
+    let attach_effects = reduce_attach(chat, action);
+    if let Some(toast) = chat.status_toast.take() {
+        state.status_toast = Some(toast);
+    }
+    if chat.dirty {
+        state.dirty = true;
+        chat.dirty = false;
+    }
+    map_attach_effects(thread_id, attach_effects, effects);
+}
+
+pub(crate) fn map_attach_effects(
+    thread_id: &str,
+    attach_effects: Vec<AttachEffect>,
+    out: &mut Vec<MissionEffect>,
+) {
+    for eff in attach_effects {
+        match eff {
+            AttachEffect::SendMessage {
+                text,
+                files,
+                delivery,
+                model,
+                client_key,
+                was_conversation_ask,
+            } => out.push(MissionEffect::SendMessage {
+                thread_id: thread_id.to_owned(),
+                text,
+                files,
+                delivery,
+                model,
+                client_key,
+                was_conversation_ask,
+            }),
+            AttachEffect::UploadFile { chip_id, path } => out.push(MissionEffect::UploadFile {
+                thread_id: thread_id.to_owned(),
+                chip_id,
+                path,
+            }),
+            AttachEffect::FocusSubagentStream(subagent_id) => {
+                out.push(MissionEffect::FocusSubagentStream {
+                    thread_id: thread_id.to_owned(),
+                    subagent_id,
+                });
+            }
+            AttachEffect::RefreshThread => {
+                out.push(MissionEffect::RefreshThread(thread_id.to_owned()));
+            }
+            AttachEffect::RefreshAll => {
+                out.push(MissionEffect::RefreshActiveAll(thread_id.to_owned()));
+            }
+            AttachEffect::InterruptThread => {
+                out.push(MissionEffect::InterruptThread(thread_id.to_owned()));
+            }
+            AttachEffect::SetMouseCapture(enabled) => {
+                out.push(MissionEffect::SetMouseCapture(enabled));
+            }
+            AttachEffect::OpenUrl(url) => out.push(MissionEffect::OpenUrl(url)),
+            AttachEffect::TriggerModalMotion => out.push(MissionEffect::TriggerModalMotion),
+            AttachEffect::TriggerDrawerMotion => out.push(MissionEffect::TriggerDrawerMotion),
+            AttachEffect::ClearModalMotion => out.push(MissionEffect::ClearModalMotion),
+            AttachEffect::SyncOsc7501 => out.push(MissionEffect::SyncOsc7501),
+        }
+    }
+}
+
+fn blocked_kind_for_thread(thread: &Thread) -> BlockedKind {
+    match thread.ask.as_ref().map(|a| &a.kind) {
+        Some(ThreadAskKind::Environment | ThreadAskKind::Mcp | ThreadAskKind::Credits) => {
+            BlockedKind::Auth
+        }
+        Some(ThreadAskKind::Desktop | ThreadAskKind::Terminal) => BlockedKind::Permission,
+        _ => BlockedKind::Question,
+    }
+}
+
+/// Synchronizes the embedded `AttachState.focus` for widgets inspecting focus directly.
+pub(crate) fn sync_chat_focus(state: &mut MissionState) {
+    let Some(chat) = &mut state.chat else {
+        return;
+    };
+    chat.focus = match state.focus {
+        MissionFocus::Composer => Focus::Composer,
+        MissionFocus::Subagents => Focus::Subagents,
+        MissionFocus::Modal => Focus::Modal,
+        MissionFocus::Transcript | MissionFocus::Sidebar | MissionFocus::Digest => {
+            Focus::Transcript
+        }
+    };
+}

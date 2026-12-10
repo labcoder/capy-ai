@@ -26,12 +26,42 @@ pub struct Args {
     #[arg(long, global = true)]
     pub no_color: bool,
 
+    /// Override the Capy API base URL (takes precedence over `CAPY_API_BASE_URL` and config).
+    #[arg(long, global = true, value_name = "URL")]
+    pub api_url: Option<String>,
+
+    /// Per-read HTTP socket timeout in seconds (must be >= 1).
+    #[arg(long, global = true, value_name = "SECS")]
+    pub timeout: Option<u64>,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Open full-screen Mission Control (Captains, crew tree, live chat, and inbox).
+    Tui {
+        /// Scope view to a project (code or ID).
+        #[arg(long)]
+        project: Option<String>,
+        /// Pre-select a Captain by ID (jam_...) or unambiguous name.
+        #[arg(long)]
+        captain: Option<String>,
+        /// Pre-select a specific thread ID (jam_...).
+        #[arg(long)]
+        thread: Option<String>,
+        /// Initial Mission Control view (captains or inbox).
+        #[arg(long, value_enum, default_value_t = TuiViewArg::Captains)]
+        view: TuiViewArg,
+        /// Disable tachyonfx transitions and the breathing streaming rail.
+        #[arg(long)]
+        reduced_motion: bool,
+        /// Start with SGR mouse capture released for native text selection.
+        #[arg(long)]
+        no_mouse: bool,
+    },
+
     /// Open an interactive live TUI pane for a single thread.
     Attach {
         /// Target thread ID (jam_...).
@@ -477,6 +507,12 @@ pub enum AttachmentsCommand {
         #[arg(short = 'o', long)]
         output: Option<PathBuf>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TuiViewArg {
+    Captains,
+    Inbox,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

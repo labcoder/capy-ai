@@ -10,9 +10,22 @@ pub mod projects;
 pub mod rex;
 pub mod subagents;
 pub mod threads;
+pub mod tui;
+
+use std::time::Duration;
 
 use capy_api::{ApiKey, CapyClient};
 use clap::CommandFactory as _;
+
+#[derive(Debug, Clone, Default)]
+struct ClientOverrides {
+    api_url: Option<String>,
+    timeout: Option<Duration>,
+}
+
+tokio::task_local! {
+    static ACTIVE_CLIENT_OVERRIDES: ClientOverrides;
+}
 
 use crate::cli::{Args, Command, DeliveryArg};
 use crate::config::{Config, config_path, resolve_api_key, resolve_base_url};
@@ -33,9 +46,56 @@ pub async fn dispatch(args: Args) -> Result<ExitCode, CliError> {
         return Ok(ExitCode::Ok);
     };
 
+    if args.timeout == Some(0) {
+        return Err(CliError::Usage(
+            "--timeout must be at least 1 second".to_owned(),
+        ));
+    }
+    let api_url = match args.api_url {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(CliError::Usage("--api-url cannot be empty".to_owned()));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    let overrides = ClientOverrides {
+        api_url,
+        timeout: args.timeout.map(Duration::from_secs),
+    };
+
     validate_command(&command)?;
 
+    ACTIVE_CLIENT_OVERRIDES
+        .scope(overrides, dispatch_command(command, out))
+        .await
+}
+
+async fn dispatch_command(command: Command, out: OutputConfig) -> Result<ExitCode, CliError> {
     match command {
+        Command::Tui {
+            project,
+            captain,
+            thread,
+            view,
+            reduced_motion,
+            no_mouse,
+        } => {
+            tui::run(
+                tui::TuiCmdParams {
+                    project,
+                    captain,
+                    thread,
+                    view,
+                    reduced_motion,
+                    no_mouse,
+                },
+                out,
+            )
+            .await
+        }
         Command::Attach {
             thread_id,
             subagents,
@@ -155,9 +215,13 @@ pub(crate) fn load_authenticated_client() -> Result<(CapyClient, Config), CliErr
 
 /// Builds a `CapyClient` from an explicit `ApiKey` and loaded `Config`.
 pub(crate) fn build_client(api_key: ApiKey, cfg: &Config) -> Result<CapyClient, CliError> {
-    let base_url = resolve_base_url(cfg);
-    CapyClient::builder(api_key)
-        .base_url(base_url)
-        .build()
-        .map_err(CliError::from)
+    let overrides = ACTIVE_CLIENT_OVERRIDES
+        .try_with(Clone::clone)
+        .unwrap_or_default();
+    let base_url = overrides.api_url.unwrap_or_else(|| resolve_base_url(cfg));
+    let mut builder = CapyClient::builder(api_key).base_url(base_url);
+    if let Some(timeout) = overrides.timeout {
+        builder = builder.read_timeout(timeout);
+    }
+    builder.build().map_err(CliError::from)
 }
