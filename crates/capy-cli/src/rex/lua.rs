@@ -321,11 +321,12 @@ function M.setup(opts)
     end,
   }
 
-  if hud_key ~= false then
+  -- rex.bind, rex.set, and rex.match are unavailable on Rex previews before preview.26.
+  if hud_key ~= false and rex.bind ~= nil then
     rex.bind(hud_key, "capy_hud")
   end
 
-  if opts.resume_rules ~= false then
+  if opts.resume_rules ~= false and rex.set ~= nil and rex.match ~= nil and rex.match.id ~= nil then
     rex.set("resume.trust.capy_attach", {
       command = { "capy", "attach", rex.match.id },
       flags = {
@@ -333,6 +334,7 @@ function M.setup(opts)
         ["--reduced-motion"] = "keep",
         ["--no-mouse"] = "keep",
         ["--no-osc"] = "keep",
+        ["--images"] = { "keep", values = 1 },
       },
     })
     rex.set("resume.trust.capy_tui", {
@@ -342,6 +344,8 @@ function M.setup(opts)
         ["--reduced-motion"] = "keep",
         ["--no-mouse"] = "keep",
         ["--no-osc"] = "keep",
+        ["--images"] = { "keep", values = 1 },
+        ["--view"] = { "keep", values = 1 },
       },
     })
   end
@@ -439,16 +443,16 @@ pub fn inspect_capy_lua(content: &str) -> CapyLuaStatus {
     let body = &content[body_offset..];
     let actual_hash = sha256_hex(body.as_bytes());
 
+    // A valid hash proves the body was never edited: a same-version body that no
+    // longer matches ours is a managed file from an older dev build, not a user edit.
     if actual_hash != recorded_hash {
         return CapyLuaStatus::Modified;
     }
 
-    if version == BUNDLED_VERSION && body == CAPY_LUA_BODY {
+    if body == CAPY_LUA_BODY {
         CapyLuaStatus::Installed {
             version: version.to_owned(),
         }
-    } else if version == BUNDLED_VERSION {
-        CapyLuaStatus::Modified
     } else {
         CapyLuaStatus::Outdated {
             version: version.to_owned(),
@@ -497,14 +501,40 @@ return {}
     }
 
     #[test]
+    fn same_version_managed_body_is_outdated_not_modified() {
+        // Same version, intact hash, stale body: a managed file from an older dev
+        // build — upgradable without --force, unlike a user edit (stale hash).
+        let stale = format_managed_capy_lua(
+            BUNDLED_VERSION,
+            "-- older bundled body
+return {}
+",
+        );
+        assert_eq!(
+            inspect_capy_lua(&stale),
+            CapyLuaStatus::Outdated {
+                version: BUNDLED_VERSION.to_owned()
+            }
+        );
+
+        // A real user edit breaks the recorded hash and stays Modified.
+        let tampered = stale.replacen("return", "return -- edited", 1);
+        assert_eq!(inspect_capy_lua(&tampered), CapyLuaStatus::Modified);
+    }
+
+    #[test]
     fn generated_lua_uses_verified_rex_api_calls() {
         let lua = generate_capy_lua();
         for needle in [
             "rex.action{",
-            "rex.bind(",
+            "rex.bind ~= nil",
+            "rex.bind(hud_key, \"capy_hud\")",
+            "rex.set ~= nil and rex.match ~= nil and rex.match.id ~= nil",
             r#"rex.set("resume.trust.capy_attach""#,
             r#"rex.set("resume.trust.capy_tui""#,
             "rex.match.id",
+            "[\"--images\"] = { \"keep\", values = 1 }",
+            "[\"--view\"] = { \"keep\", values = 1 }",
             "rex.session.new_layer{",
             "rex.session.close_layer{",
             "rex.session.new_split{",
