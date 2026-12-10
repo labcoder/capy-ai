@@ -39,4 +39,6 @@ pub struct MissionParams {
     pub no_mouse: bool,
     pub images: crate::tui::images::ImageMode,
     pub compact: bool,
+    pub theme: Option<crate::config::ThemePreset>,
+    pub no_splash: bool,
 }

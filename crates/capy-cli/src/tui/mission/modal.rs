@@ -30,6 +30,8 @@ pub enum MissionPaletteCommand {
     ToggleSubagents,
     CycleDelivery,
     OpenModelPicker,
+    CycleTheme,
+    ShowSplash,
     ToggleToolCalls,
     ToggleDensity,
     CycleImageMode,
@@ -51,6 +53,8 @@ impl MissionPaletteCommand {
         Self::ToggleSubagents,
         Self::CycleDelivery,
         Self::OpenModelPicker,
+        Self::CycleTheme,
+        Self::ShowSplash,
         Self::ToggleToolCalls,
         Self::ToggleDensity,
         Self::CycleImageMode,
@@ -72,6 +76,8 @@ impl MissionPaletteCommand {
             Self::ToggleSubagents => "Toggle subagents drawer",
             Self::CycleDelivery => "Cycle delivery mode (steer / interrupt / queue)",
             Self::OpenModelPicker => "Switch model",
+            Self::CycleTheme => "Cycle color theme preset",
+            Self::ShowSplash => "Bring up Capy splash",
             Self::ToggleToolCalls => "Toggle expanded tool-call details",
             Self::ToggleDensity => "Toggle density (comfortable / compact)",
             Self::CycleImageMode => "Cycle inline image mode (auto / halfblocks / off)",
@@ -99,7 +105,7 @@ impl MissionPaletteCommand {
             Self::ToggleMouseCapture => "Alt+X",
             Self::OpenExternalUrl => "o",
             Self::RefreshSnapshot => "r",
-            Self::ToggleDensity | Self::InterruptRun => "",
+            Self::CycleTheme | Self::ShowSplash | Self::ToggleDensity | Self::InterruptRun => "",
             Self::ShowHelp => "?",
             Self::Quit => "q",
         }
@@ -232,6 +238,8 @@ fn execute_palette_command(
         MissionPaletteCommand::ToggleToolCalls => {
             dispatch_chat_key(state, KeyAction::ToggleToolCalls, effects);
         }
+        MissionPaletteCommand::CycleTheme => state.cycle_theme(),
+        MissionPaletteCommand::ShowSplash => state.trigger_splash(),
         MissionPaletteCommand::ToggleDensity => state.toggle_density(),
         MissionPaletteCommand::CycleImageMode => state.cycle_image_mode(),
         MissionPaletteCommand::ToggleMouseCapture => {

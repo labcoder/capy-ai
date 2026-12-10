@@ -4,7 +4,8 @@ use serde::Serialize;
 
 use crate::cli::ConfigCommand;
 use crate::config::{
-    Config, ENV_API_KEY, UiDensity, config_path, non_empty_env, resolve_base_url, validate_base_url,
+    Config, ENV_API_KEY, ThemePreset, UiDensity, config_path, non_empty_env, resolve_base_url,
+    validate_base_url,
 };
 use crate::exit::{CliError, ExitCode};
 use crate::output::OutputConfig;
@@ -59,6 +60,8 @@ fn show(out: OutputConfig) -> Result<ExitCode, CliError> {
             default_project: Option<String>,
             base_url: String,
             ui_density: String,
+            ui_theme: String,
+            ui_splash: bool,
         }
         out.print_json(&EffectiveConfig {
             config_path: path.display().to_string(),
@@ -66,6 +69,8 @@ fn show(out: OutputConfig) -> Result<ExitCode, CliError> {
             default_project: cfg.default_project,
             base_url: effective_base_url,
             ui_density: cfg.ui.density.as_str().to_owned(),
+            ui_theme: cfg.ui.theme.as_str().to_owned(),
+            ui_splash: cfg.ui.splash,
         })?;
     } else if out.is_quiet() {
         out.print_ids([path.display().to_string()])?;
@@ -82,6 +87,8 @@ fn show(out: OutputConfig) -> Result<ExitCode, CliError> {
             ),
             ("base_url", effective_base_url),
             ("ui.density", cfg.ui.density.as_str().to_owned()),
+            ("ui.theme", cfg.ui.theme.as_str().to_owned()),
+            ("ui.splash", cfg.ui.splash.to_string()),
         ])?;
     }
 
@@ -123,9 +130,38 @@ fn set(key: &str, value: &str, out: OutputConfig) -> Result<ExitCode, CliError> 
                 })?
             };
         }
+        "ui.theme" | "ui_theme" | "theme" => {
+            cfg.ui.theme = if trimmed.is_empty() {
+                ThemePreset::Auto
+            } else {
+                ThemePreset::parse_strict(trimmed).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "invalid ui.theme '{trimmed}'; expected auto, capy-warm, catppuccin, tokyo-night, charm-rose, or mono"
+                    ))
+                })?
+            };
+        }
+        "ui.splash" | "ui_splash" | "splash" => {
+            cfg.ui.splash = if trimmed.is_empty()
+                || matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "true" | "on" | "yes" | "1"
+                ) {
+                true
+            } else if matches!(
+                trimmed.to_ascii_lowercase().as_str(),
+                "false" | "off" | "no" | "0"
+            ) {
+                false
+            } else {
+                return Err(CliError::Usage(format!(
+                    "invalid ui.splash '{trimmed}'; expected 'true' or 'false'"
+                )));
+            };
+        }
         other => {
             return Err(CliError::Usage(format!(
-                "unknown config key '{other}'; supported keys: default_project, base_url, ui.density"
+                "unknown config key '{other}'; supported keys: default_project, base_url, ui.density, ui.theme, ui.splash"
             )));
         }
     }

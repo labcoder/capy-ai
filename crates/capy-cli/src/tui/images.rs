@@ -57,16 +57,18 @@ pub enum ImageMode {
     Auto,
     Kitty,
     Halfblocks,
+    Dither,
     Off,
 }
 
 impl ImageMode {
-    /// Parses a case-insensitive mode name (`auto`, `kitty`, `halfblocks`, `off`).
+    /// Parses a case-insensitive mode name (`auto`, `kitty`, `halfblocks`, `dither`, `off`).
     pub fn from_str_opt(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "auto" => Some(Self::Auto),
             "kitty" => Some(Self::Kitty),
             "halfblocks" | "half-blocks" | "halfblock" => Some(Self::Halfblocks),
+            "dither" | "braille" | "bayer" => Some(Self::Dither),
             "off" | "none" | "disabled" => Some(Self::Off),
             _ => None,
         }
@@ -96,7 +98,7 @@ impl ImageMode {
     pub const fn cycle(self) -> Self {
         match self {
             Self::Auto | Self::Kitty => Self::Halfblocks,
-            Self::Halfblocks => Self::Off,
+            Self::Halfblocks | Self::Dither => Self::Off,
             Self::Off => Self::Auto,
         }
     }
@@ -107,6 +109,7 @@ impl ImageMode {
             Self::Auto => "auto",
             Self::Kitty => "kitty",
             Self::Halfblocks => "halfblocks",
+            Self::Dither => "dither",
             Self::Off => "off",
         }
     }
@@ -117,16 +120,17 @@ impl ImageMode {
 pub enum ImageProtocol {
     Kitty,
     Halfblocks,
+    Dither,
     Off,
 }
 
 impl ImageProtocol {
-    /// Maps to `ratatui_image::picker::ProtocolType`, or `None` when previews are disabled.
+    /// Maps to `ratatui_image::picker::ProtocolType`, or `None` when previews are disabled or dithered.
     pub const fn picker_protocol_type(self) -> Option<ProtocolType> {
         match self {
             Self::Kitty => Some(ProtocolType::Kitty),
             Self::Halfblocks => Some(ProtocolType::Halfblocks),
-            Self::Off => None,
+            Self::Dither | Self::Off => None,
         }
     }
 }
@@ -179,12 +183,16 @@ pub const fn select_image_protocol(
     if matches!(mode, ImageMode::Off) {
         return ImageProtocol::Off;
     }
+    if matches!(mode, ImageMode::Dither) {
+        return ImageProtocol::Dither;
+    }
     if !osc_policy.is_enabled() || !caps.is_tty || viewport_cols < NARROW_IMAGE_COLS {
         return ImageProtocol::Halfblocks;
     }
 
     match mode {
         ImageMode::Off => ImageProtocol::Off,
+        ImageMode::Dither => ImageProtocol::Dither,
         ImageMode::Halfblocks => ImageProtocol::Halfblocks,
         ImageMode::Kitty => ImageProtocol::Kitty,
         ImageMode::Auto => {
@@ -425,6 +433,16 @@ impl ImageCache {
         self.evict_ready_over_capacity();
     }
 
+    /// Returns an `Arc` handle to the cached decoded image for `file_id`, updating LRU recency.
+    pub fn get_decoded(&mut self, file_id: &str) -> Option<Arc<DynamicImage>> {
+        let img = match self.entries.get(file_id) {
+            Some(CacheEntry::Ready { image, .. }) => Arc::clone(image),
+            _ => return None,
+        };
+        self.touch_lru(file_id);
+        Some(img)
+    }
+
     /// Computes the aspect-preserving preview size in cells within `max_width x max_height`.
     pub fn preview_cell_size(
         &self,
@@ -493,7 +511,7 @@ impl ImageCache {
                     let kitty = Kitty::new(resized, size, kitty_id, is_tmux, false, false).ok()?;
                     SlicedProtocol::Kitty(kitty)
                 }
-                ImageProtocol::Off => return None,
+                ImageProtocol::Dither | ImageProtocol::Off => return None,
             };
             if let Some(CacheEntry::Ready { encoded, .. }) = self.entries.get_mut(file_id) {
                 *encoded = Some(CachedProtocol {

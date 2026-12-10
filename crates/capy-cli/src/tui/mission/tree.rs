@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use capy_api::models::{Captain, Thread, ThreadStatus};
+use capy_api::models::{Captain, CaptainAvatar, Thread, ThreadStatus};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Modifier;
@@ -12,7 +12,7 @@ use ratatui::widgets::Paragraph;
 use crate::config::UiDensity;
 use crate::term::sanitize::sanitize_single_line;
 use crate::tui::state::short_id;
-use crate::tui::theme::Theme;
+use crate::tui::theme::{Theme, captain_avatar_badge, captain_avatar_rgb};
 use crate::tui::widgets::header::truncate_chars;
 
 /// Attention and crew counts for one Captain row.
@@ -77,6 +77,7 @@ pub enum TreeRow {
     Captain {
         captain_id: String,
         name: String,
+        avatar: Option<CaptainAvatar>,
         status: ThreadStatus,
         badges: CaptainBadgeCounts,
         expanded: bool,
@@ -331,6 +332,7 @@ impl CrewTree {
             rows.push(TreeRow::Captain {
                 captain_id: cap.id.clone(),
                 name: sanitize_single_line(&cap.name),
+                avatar: cap.avatar.clone(),
                 status: cap.status.clone(),
                 badges,
                 expanded,
@@ -593,6 +595,7 @@ fn format_tree_row(row: &TreeRow, active: bool, max_cols: usize, theme: Theme) -
     match row {
         TreeRow::Captain {
             name,
+            avatar,
             status,
             badges,
             expanded,
@@ -605,7 +608,9 @@ fn format_tree_row(row: &TreeRow, active: bool, max_cols: usize, theme: Theme) -
             } else {
                 "▸"
             };
-            let (dot, dot_style) = theme.thread_status_dot(status, badges.self_needs_you);
+            let cap_theme = theme.with_captain_tint(captain_avatar_rgb(avatar.as_ref()));
+            let (badge_glyph, badge_style) = captain_avatar_badge(name, avatar.as_ref(), cap_theme);
+            let (dot, dot_style) = cap_theme.thread_status_dot(status, badges.self_needs_you);
             let crew_suffix = if badges.crew_count > 0 {
                 format!(" ({})", badges.crew_count)
             } else {
@@ -616,12 +621,16 @@ fn format_tree_row(row: &TreeRow, active: bool, max_cols: usize, theme: Theme) -
             } else {
                 String::new()
             };
-            let reserved = 5 + crew_suffix.chars().count() + attn_suffix.chars().count();
+            let badge_cols = badge_glyph.chars().count();
+            let reserved =
+                6 + badge_cols + crew_suffix.chars().count() + attn_suffix.chars().count();
             let label = truncate_chars(name, max_cols.saturating_sub(reserved).max(4));
 
             let mut spans = vec![
-                Span::styled(active_mark, theme.accent_style()),
+                Span::styled(active_mark, cap_theme.effective_accent_style()),
                 Span::styled(format!("{twisty} "), theme.dim()),
+                Span::styled(badge_glyph, badge_style),
+                Span::raw(" "),
                 Span::styled(dot, dot_style),
                 Span::raw(" "),
                 Span::styled(label, theme.text().add_modifier(Modifier::BOLD)),

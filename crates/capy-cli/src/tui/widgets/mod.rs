@@ -75,6 +75,11 @@ pub fn render(
         return regions;
     }
 
+    if state.splash.active {
+        crate::tui::dither::render_splash(frame, area, state.splash.phase, theme);
+        return regions;
+    }
+
     let chip_height = u16::from(!state.pending_chips.is_empty());
     let composer_lines = u16::try_from(state.composer.lines().len()).unwrap_or(1);
     let max_composer = (area.height / 3).max(3);

@@ -60,12 +60,18 @@ pub enum Command {
         /// Start with SGR mouse capture released for native text selection.
         #[arg(long)]
         no_mouse: bool,
-        /// Inline image preview protocol (auto, kitty, halfblocks, or off; also honors `CAPY_IMAGES`).
+        /// Inline image preview protocol (auto, kitty, halfblocks, dither, or off; also honors `CAPY_IMAGES`).
         #[arg(long, value_enum)]
         images: Option<ImageModeArg>,
         /// Use compact spacing and full-width transcript layout (overrides `[ui] density`).
         #[arg(long)]
         compact: bool,
+        /// Color theme preset (overrides `[ui] theme`).
+        #[arg(long, value_enum)]
+        theme: Option<ThemePresetArg>,
+        /// Skip the startup Capy Bayer-dithered welcome splash (also honors `CAPY_NO_SPLASH=1`).
+        #[arg(long)]
+        no_splash: bool,
     },
 
     /// Open an interactive live TUI pane for a single thread.
@@ -81,12 +87,15 @@ pub enum Command {
         /// Start with SGR mouse capture released for native text selection.
         #[arg(long)]
         no_mouse: bool,
-        /// Inline image preview protocol (auto, kitty, halfblocks, or off; also honors `CAPY_IMAGES`).
+        /// Inline image preview protocol (auto, kitty, halfblocks, dither, or off; also honors `CAPY_IMAGES`).
         #[arg(long, value_enum)]
         images: Option<ImageModeArg>,
         /// Use compact spacing and full-width transcript layout (overrides `[ui] density`).
         #[arg(long)]
         compact: bool,
+        /// Color theme preset (overrides `[ui] theme`).
+        #[arg(long, value_enum)]
+        theme: Option<ThemePresetArg>,
     },
 
     /// Authenticate and manage stored API credentials.
@@ -763,10 +772,37 @@ pub enum TuiViewArg {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ThemePresetArg {
+    Auto,
+    #[value(name = "capy-warm")]
+    CapyWarm,
+    Catppuccin,
+    #[value(name = "tokyo-night")]
+    TokyoNight,
+    #[value(name = "charm-rose")]
+    CharmRose,
+    Mono,
+}
+
+impl ThemePresetArg {
+    pub const fn to_config(self) -> crate::config::ThemePreset {
+        match self {
+            Self::Auto => crate::config::ThemePreset::Auto,
+            Self::CapyWarm => crate::config::ThemePreset::CapyWarm,
+            Self::Catppuccin => crate::config::ThemePreset::Catppuccin,
+            Self::TokyoNight => crate::config::ThemePreset::TokyoNight,
+            Self::CharmRose => crate::config::ThemePreset::CharmRose,
+            Self::Mono => crate::config::ThemePreset::Mono,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ImageModeArg {
     Auto,
     Kitty,
     Halfblocks,
+    Dither,
     Off,
 }
 
@@ -776,6 +812,7 @@ impl ImageModeArg {
             Self::Auto => crate::tui::images::ImageMode::Auto,
             Self::Kitty => crate::tui::images::ImageMode::Kitty,
             Self::Halfblocks => crate::tui::images::ImageMode::Halfblocks,
+            Self::Dither => crate::tui::images::ImageMode::Dither,
             Self::Off => crate::tui::images::ImageMode::Off,
         }
     }

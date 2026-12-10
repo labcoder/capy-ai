@@ -220,6 +220,13 @@ pub(crate) fn render_with_focus(
         visible_lines.push(row.line.clone());
     }
 
+    let is_empty_transcript = state.active_reducer().messages().is_empty()
+        && state.active_reducer().assistant_previews().is_empty()
+        && state.active_reducer().tool_call_previews().is_empty();
+    if is_empty_transcript {
+        crate::tui::dither::render_fabric(frame, inner, state.backdrop_phase, theme);
+    }
+
     frame.render_widget(Paragraph::new(visible_lines), inner);
 
     let excluded_rects = if can_preview_images {
@@ -231,6 +238,7 @@ pub(crate) fn render_with_focus(
             start_idx,
             end_idx,
             protocol,
+            theme,
             occluding_rects,
         )
     } else {
@@ -269,6 +277,7 @@ fn render_visible_images(
     start_idx: usize,
     end_idx: usize,
     protocol: ImageProtocol,
+    theme: Theme,
     occluding_rects: &[Rect],
 ) -> Vec<Rect> {
     let mut excluded_rects = Vec::new();
@@ -301,6 +310,14 @@ fn render_visible_images(
         // Hide overlapping previews cleanly when a modal/overlay intersects them so
         // Clear/overlay drawing never corrupts Kitty U=1 placeholder cells.
         if occluding_rects.iter().any(|rect| rect.intersects(img_rect)) {
+            continue;
+        }
+
+        if protocol == ImageProtocol::Dither {
+            if let Some(decoded) = state.image_cache.get_decoded(&placement.file_id) {
+                crate::tui::dither::render_bayer_braille_image(frame, img_rect, &decoded, theme);
+                excluded_rects.push(img_rect);
+            }
             continue;
         }
 

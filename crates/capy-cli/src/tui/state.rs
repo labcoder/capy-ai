@@ -8,18 +8,21 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use capy_api::models::{
-    DeliveryMode, Message, MessageFile, ModelEntry, ModelListResponse, Subagent, SubagentStatus,
-    Thread, ThreadAskKind, ThreadStatus,
+    CaptainAvatar, DeliveryMode, Message, MessageFile, ModelEntry, ModelListResponse, Subagent,
+    SubagentStatus, Thread, ThreadAskKind, ThreadStatus,
 };
 use capy_api::stream::{RunPhase, StreamEvent, StreamFrame, TranscriptReducer, TurnPhase};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use image::DynamicImage;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui_textarea::{CursorMove, TextArea};
 
-use crate::config::UiDensity;
+use crate::config::{ThemePreset, UiDensity};
 use crate::term::sanitize::validate_http_url;
+use crate::tui::dither::SplashState;
 use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
 use crate::tui::keymap::{Focus, KeyAction, map_key};
 use crate::tui::modal::{
@@ -215,6 +218,11 @@ pub struct AttachState {
     pub image_config: ImageConfig,
     pub image_cache: ImageCache,
     pub density: UiDensity,
+    pub theme_preset: ThemePreset,
+    pub captain_badge: Option<(String, Option<CaptainAvatar>)>,
+    pub splash: SplashState,
+    pub backdrop_phase: f32,
+    pub reduced_motion: bool,
 }
 
 impl AttachState {
@@ -269,6 +277,11 @@ impl AttachState {
             image_config: ImageConfig::for_tests(),
             image_cache: ImageCache::new(),
             density: UiDensity::Comfortable,
+            theme_preset: ThemePreset::Auto,
+            captain_badge: None,
+            splash: SplashState::default(),
+            backdrop_phase: 0.0,
+            reduced_motion: false,
         }
     }
 
@@ -285,6 +298,41 @@ impl AttachState {
     pub const fn with_density(mut self, density: UiDensity) -> Self {
         self.density = density;
         self
+    }
+
+    /// Configures the active theme preset.
+    #[must_use]
+    pub const fn with_theme_preset(mut self, preset: ThemePreset) -> Self {
+        self.theme_preset = preset;
+        self
+    }
+
+    /// Configures reduced-motion preference for ambient backdrop/splash animation.
+    #[must_use]
+    pub const fn with_reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        self
+    }
+
+    /// Cycles the active theme preset live.
+    pub fn cycle_theme(&mut self) {
+        self.theme_preset = self.theme_preset.cycle();
+        self.status_toast = Some(format!("Theme: {}", self.theme_preset.as_str()));
+        self.dirty = true;
+    }
+
+    /// Brings up the Capy welcome splash overlay on demand.
+    pub fn trigger_splash(&mut self) {
+        self.splash.trigger();
+        self.dirty = true;
+    }
+
+    /// Returns `true` when a subtle ambient dither backdrop or splash needs 8 fps ticks.
+    pub fn has_ambient_backdrop(&self) -> bool {
+        self.splash.active
+            || (self.active_reducer().messages().is_empty()
+                && self.active_reducer().assistant_previews().is_empty()
+                && self.active_reducer().tool_call_previews().is_empty())
     }
 
     /// Toggles live UI density between `comfortable` and `compact`.
@@ -304,6 +352,9 @@ impl AttachState {
     pub(crate) fn from_thread_preview(thread: Thread, mouse_captured: bool) -> Self {
         let mut state = Self::new(thread.id.clone(), false, mouse_captured);
         state.record_known_model(thread.last_model_id.as_deref());
+        if let Some(cap) = &thread.captain {
+            state.captain_badge = Some((cap.name.clone(), cap.avatar.clone()));
+        }
         state.thread = Some(thread);
         state
     }
@@ -493,6 +544,22 @@ impl AttachState {
 pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect> {
     let mut effects = Vec::new();
 
+    if state.splash.active {
+        match &action {
+            AttachAction::Key(key) if key.kind == KeyEventKind::Press => {
+                state.splash.dismiss();
+                state.dirty = true;
+                return effects;
+            }
+            AttachAction::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)) => {
+                state.splash.dismiss();
+                state.dirty = true;
+                return effects;
+            }
+            _ => {}
+        }
+    }
+
     match action {
         AttachAction::Key(key) => {
             let key_action = map_key(state.focus, key, state.has_unconfirmed_chip());
@@ -524,6 +591,9 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
             subagents,
         } => {
             state.record_known_model(thread.last_model_id.as_deref());
+            if let Some(cap) = &thread.captain {
+                state.captain_badge = Some((cap.name.clone(), cap.avatar.clone()));
+            }
             for msg in &messages {
                 state.record_known_model(msg.model.as_deref());
             }
@@ -536,6 +606,9 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
         }
         AttachAction::ThreadRefreshed(thread) => {
             state.record_known_model(thread.last_model_id.as_deref());
+            if let Some(cap) = &thread.captain {
+                state.captain_badge = Some((cap.name.clone(), cap.avatar.clone()));
+            }
             if !thread.needs_you {
                 state.ask_reply_state = AskReplyState::None;
             }
@@ -633,6 +706,15 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
         AttachAction::Tick => {
             if state.is_streaming() {
                 state.spinner_tick = state.spinner_tick.wrapping_add(1);
+            }
+            if state.splash.active {
+                let _ = state.splash.advance(125, state.reduced_motion);
+                if !state.reduced_motion || !state.splash.active {
+                    state.dirty = true;
+                }
+            } else if state.has_ambient_backdrop() && !state.reduced_motion {
+                state.backdrop_phase = (state.backdrop_phase + 0.125) % 1024.0;
+                state.dirty = true;
             }
         }
     }
@@ -879,12 +961,16 @@ pub(crate) fn apply_images_arg(
             *mode = ImageMode::Halfblocks;
             *toast = Some("Images: halfblocks".to_owned());
         }
+        Some(val) if val.eq_ignore_ascii_case("dither") => {
+            *mode = ImageMode::Dither;
+            *toast = Some("Images: dither".to_owned());
+        }
         Some(val) if val.eq_ignore_ascii_case("off") => {
             *mode = ImageMode::Off;
             *toast = Some("Images: off".to_owned());
         }
         Some(_) => {
-            *toast = Some("Usage: /images [auto|kitty|halfblocks|off]".to_owned());
+            *toast = Some("Usage: /images [auto|kitty|halfblocks|dither|off]".to_owned());
         }
     }
 }
@@ -921,6 +1007,55 @@ pub(crate) fn apply_delivery_arg(
     }
 }
 
+pub(crate) fn apply_theme_arg(
+    preset: &mut ThemePreset,
+    arg: Option<&str>,
+    toast: &mut Option<String>,
+) {
+    match arg.map(str::trim).filter(|s| !s.is_empty()) {
+        None => {
+            *preset = preset.cycle();
+            *toast = Some(format!("Theme: {}", preset.as_str()));
+        }
+        Some(val) => {
+            if let Some(parsed) = ThemePreset::parse_strict(val) {
+                *preset = parsed;
+                *toast = Some(format!("Theme: {}", preset.as_str()));
+            } else {
+                *toast = Some(
+                    "Usage: /theme [auto|capy-warm|catppuccin|tokyo-night|charm-rose|mono]"
+                        .to_owned(),
+                );
+            }
+        }
+    }
+}
+
+pub(crate) fn apply_splash_arg(
+    splash: &mut SplashState,
+    arg: Option<&str>,
+    toast: &mut Option<String>,
+) {
+    match arg.map(str::trim).filter(|s| !s.is_empty()) {
+        None => {
+            splash.trigger();
+            *toast = None;
+        }
+        Some(val) if val.eq_ignore_ascii_case("on") || val.eq_ignore_ascii_case("true") => {
+            splash.trigger();
+            *toast = Some("Splash enabled".to_owned());
+        }
+        Some(val) if val.eq_ignore_ascii_case("off") || val.eq_ignore_ascii_case("false") => {
+            splash.dismiss();
+            splash.enabled = false;
+            *toast = Some("Splash disabled".to_owned());
+        }
+        Some(_) => {
+            *toast = Some("Usage: /splash [on|off]".to_owned());
+        }
+    }
+}
+
 fn execute_slash_command(
     state: &mut AttachState,
     cmd: SlashCommand,
@@ -941,6 +1076,16 @@ fn execute_slash_command(
                 },
                 effects,
             );
+        }
+        SlashCommand::Theme => {
+            apply_theme_arg(
+                &mut state.theme_preset,
+                arg.as_deref(),
+                &mut state.status_toast,
+            );
+        }
+        SlashCommand::Splash => {
+            apply_splash_arg(&mut state.splash, arg.as_deref(), &mut state.status_toast);
         }
         SlashCommand::Compact => state.toggle_density(),
         SlashCommand::Density => {

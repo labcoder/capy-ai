@@ -16,6 +16,8 @@ use crate::tui::widgets::transcript::chat_content_rect;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlashCommand {
     Model,
+    Theme,
+    Splash,
     Compact,
     Density,
     Images,
@@ -38,6 +40,8 @@ impl SlashCommand {
     /// All slash commands in display order.
     pub const ALL: &'static [Self] = &[
         Self::Model,
+        Self::Theme,
+        Self::Splash,
         Self::Compact,
         Self::Density,
         Self::Images,
@@ -60,6 +64,8 @@ impl SlashCommand {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Model => "model",
+            Self::Theme => "theme",
+            Self::Splash => "splash",
             Self::Compact => "compact",
             Self::Density => "density",
             Self::Images => "images",
@@ -91,8 +97,10 @@ impl SlashCommand {
     pub const fn arg_hint(self) -> Option<&'static str> {
         match self {
             Self::Model => Some("[query]"),
+            Self::Theme => Some("[auto|capy-warm|catppuccin|tokyo-night|charm-rose|mono]"),
+            Self::Splash => Some("[on|off]"),
             Self::Density => Some("[comfortable|compact]"),
-            Self::Images => Some("[auto|kitty|halfblocks|off]"),
+            Self::Images => Some("[auto|kitty|halfblocks|dither|off]"),
             Self::Delivery => Some("[steer|interrupt|queue]"),
             _ => None,
         }
@@ -115,6 +123,8 @@ impl SlashCommand {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Model => "Open model picker (optional filter)",
+            Self::Theme => "Cycle or select color theme preset",
+            Self::Splash => "Bring up Capy splash (or on/off)",
             Self::Compact => "Toggle comfortable / compact density",
             Self::Density => "Set or toggle UI density",
             Self::Images => "Cycle or set inline image mode",

@@ -103,13 +103,16 @@ pub async fn run_attach(params: AttachParams, out: OutputConfig) -> Result<ExitC
     let mut terminal = Terminal::new(backend).map_err(CliError::Io)?;
     terminal.clear().map_err(CliError::Io)?;
 
-    let theme = Theme::new(out.color, out.caps.color);
+    let theme_preset = params.theme.unwrap_or(cfg.ui.theme);
+    let theme = Theme::with_preset(out.color, out.caps.color, theme_preset);
     let mut motion = MotionController::new(reduced_motion);
     let mut status_tracker = StatusTracker::new(OwnershipMode::Attach, osc_policy);
     let image_config = ImageConfig::from_caps(out.caps, osc_policy);
     let mut state = AttachState::new(&canonical_id, params.subagents, !params.no_mouse)
         .with_image_settings(params.images, image_config)
-        .with_density(density);
+        .with_density(density)
+        .with_theme_preset(theme_preset)
+        .with_reduced_motion(reduced_motion);
 
     let init_effects = reduce(
         &mut state,
@@ -191,6 +194,7 @@ async fn run_event_loop(
     draw_frame(terminal, state, theme, ctx, last_frame_at)?;
 
     while !state.should_quit {
+        ctx.motion.set_ambient_motion(state.has_ambient_backdrop());
         let tick_delay = ctx.motion.next_tick();
         let mut motion_ticked = false;
 
@@ -267,10 +271,11 @@ fn draw_frame(
 
     write_raw_stdout(SYNC_UPDATE_BEGIN);
 
+    let effective_theme = theme.with_selected_preset(state.theme_preset);
     let mut frame_regions = widgets::FrameRegions::default();
     terminal
         .draw(|frame| {
-            let regions = widgets::render(frame, state, theme, ctx.motion);
+            let regions = widgets::render(frame, state, effective_theme, ctx.motion);
             ctx.motion.apply(
                 elapsed,
                 frame.buffer_mut(),

@@ -10,7 +10,7 @@ use crate::term::osc8::LinkSpan;
 use crate::term::sanitize::sanitize_single_line;
 use crate::tui::images::ImageLoadRequest;
 use crate::tui::mission::MissionView;
-use crate::tui::mission::digest::render_digest;
+use crate::tui::mission::digest::{DigestRenderCtx, render_digest};
 use crate::tui::mission::inbox::{InboxRenderCtx, render_inbox};
 use crate::tui::mission::keymap::MissionFocus;
 use crate::tui::mission::overview::render_overview;
@@ -38,6 +38,7 @@ pub struct MissionFrameRegions {
     pub links: Vec<LinkSpan>,
     pub excluded_rects: Vec<Rect>,
     pub image_requests: Vec<ImageLoadRequest>,
+    pub avatar_image_request: Option<(String, String)>,
     pub chat_viewport_height: u16,
     pub chat_max_scroll: u16,
     pub digest_viewport_height: u16,
@@ -58,6 +59,11 @@ pub fn render(
     let area = frame.area();
     let mut regions = MissionFrameRegions::default();
     if area.width < 8 || area.height < 6 {
+        return regions;
+    }
+
+    if state.splash.active {
+        crate::tui::dither::render_splash(frame, area, state.splash.phase, theme);
         return regions;
     }
 
@@ -113,6 +119,7 @@ pub fn render(
                 composer: &state.inbox_composer,
                 delivery: &state.delivery,
                 sending: state.inbox_sending,
+                backdrop_phase: state.backdrop_phase,
                 theme,
             };
             let inbox_out = render_inbox(frame, root[1], &ctx);
@@ -256,15 +263,27 @@ fn render_captains_view(
     if narrow {
         // Single-column Rex iOS / narrow mode: Digest overlay OR Tree list OR active Chat.
         if state.digest.open {
+            let modal_slice: &[Rect] = occluding_modal.as_slice();
             let out = render_digest(
                 frame,
                 area,
-                &state.digest,
-                state.focus == MissionFocus::Digest,
-                theme,
+                DigestRenderCtx {
+                    digest: &state.digest,
+                    avatar_cache: &mut state.avatar_cache,
+                    image_mode: state.image_mode,
+                    image_config: state.image_config,
+                    occluding_rects: modal_slice,
+                    viewport_cols,
+                    focused: state.focus == MissionFocus::Digest,
+                    theme,
+                },
             );
             regions.motion.drawer = Some(area);
             regions.links.extend(out.links);
+            regions.excluded_rects.extend(out.excluded_rects);
+            if regions.avatar_image_request.is_none() {
+                regions.avatar_image_request = out.avatar_image_request;
+            }
             regions.digest_max_scroll = out.max_scroll;
             regions.digest_viewport_height = out.viewport_height;
             return;
@@ -351,16 +370,28 @@ fn render_captains_view(
             render_h_hairline(frame, split[1], theme);
             (split[2], split[0])
         };
+        let modal_slice: &[Rect] = occluding_modal.as_slice();
         let out = render_digest(
             frame,
             digest_area,
-            &state.digest,
-            state.focus == MissionFocus::Digest,
-            theme,
+            DigestRenderCtx {
+                digest: &state.digest,
+                avatar_cache: &mut state.avatar_cache,
+                image_mode: state.image_mode,
+                image_config: state.image_config,
+                occluding_rects: modal_slice,
+                viewport_cols,
+                focused: state.focus == MissionFocus::Digest,
+                theme,
+            },
         );
         state.layout.digest_area = digest_area;
         regions.motion.drawer = Some(digest_area);
         regions.links.extend(out.links);
+        regions.excluded_rects.extend(out.excluded_rects);
+        if regions.avatar_image_request.is_none() {
+            regions.avatar_image_request = out.avatar_image_request;
+        }
         regions.digest_max_scroll = out.max_scroll;
         regions.digest_viewport_height = out.viewport_height;
         render_chat_pane(
@@ -400,6 +431,7 @@ fn render_chat_pane(
 ) {
     let focus = state.focus;
     let Some(chat) = state.chat.as_mut() else {
+        crate::tui::dither::render_fabric(frame, area, state.backdrop_phase, theme);
         let pad_x = u16::from(area.width >= 20) * 2;
         let pad_y = u16::from(area.height >= 6);
         let inner = Rect::new(
@@ -511,7 +543,7 @@ fn render_chat_pane(
     chat.layout.transcript_area = tx_area;
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
-    regions.excluded_rects = tx_out.excluded_rects;
+    regions.excluded_rects.extend(tx_out.excluded_rects);
     regions.image_requests = tx_out.image_requests;
     regions.chat_viewport_height = tx_out.viewport_height;
     regions.chat_max_scroll = tx_out.max_scroll;

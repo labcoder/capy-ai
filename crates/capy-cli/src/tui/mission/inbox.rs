@@ -87,6 +87,7 @@ pub struct InboxRenderCtx<'a> {
     pub composer: &'a TextArea<'static>,
     pub delivery: &'a DeliveryMode,
     pub sending: bool,
+    pub backdrop_phase: f32,
     pub theme: Theme,
 }
 
@@ -145,7 +146,7 @@ pub fn render_inbox(
     if let Some(item) = ctx.items.get(ctx.cursor) {
         out.composer_area = render_item_detail(frame, detail_area, item, ctx, &mut out.links);
     } else {
-        render_empty_detail(frame, detail_area, ctx.theme);
+        render_empty_detail(frame, detail_area, ctx.backdrop_phase, ctx.theme);
     }
 
     out
@@ -192,6 +193,7 @@ fn render_queue_list(
     }
 
     if ctx.items.is_empty() {
+        crate::tui::dither::render_fabric(frame, inner, ctx.backdrop_phase, ctx.theme);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "All clear — no threads are waiting on you.",
@@ -282,7 +284,7 @@ fn render_queue_list(
     hit_rows
 }
 
-fn render_empty_detail(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
+fn render_empty_detail(frame: &mut Frame<'_>, area: Rect, backdrop_phase: f32, theme: Theme) {
     if area.width < 4 || area.height < 2 {
         return;
     }
@@ -293,6 +295,7 @@ fn render_empty_detail(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
         area.width.saturating_sub(pad_x.saturating_mul(2)),
         area.height,
     );
+    crate::tui::dither::render_fabric(frame, inner, backdrop_phase, theme);
     frame.render_widget(
         Paragraph::new(vec![
             Line::from(Span::styled(

@@ -32,6 +32,8 @@ pub enum PaletteCommand {
     ToggleSubagents,
     CycleDelivery,
     OpenModelPicker,
+    CycleTheme,
+    ShowSplash,
     ToggleToolCalls,
     ToggleDensity,
     CycleImageMode,
@@ -50,6 +52,8 @@ impl PaletteCommand {
         Self::ToggleSubagents,
         Self::CycleDelivery,
         Self::OpenModelPicker,
+        Self::CycleTheme,
+        Self::ShowSplash,
         Self::ToggleToolCalls,
         Self::ToggleDensity,
         Self::CycleImageMode,
@@ -68,6 +72,8 @@ impl PaletteCommand {
             Self::ToggleSubagents => "Toggle subagents drawer",
             Self::CycleDelivery => "Cycle delivery mode (steer / interrupt / queue)",
             Self::OpenModelPicker => "Switch model",
+            Self::CycleTheme => "Cycle color theme preset",
+            Self::ShowSplash => "Bring up Capy splash",
             Self::ToggleToolCalls => "Toggle expanded tool-call details",
             Self::ToggleDensity => "Toggle density (comfortable / compact)",
             Self::CycleImageMode => "Cycle inline image mode (auto / halfblocks / off)",
@@ -92,7 +98,7 @@ impl PaletteCommand {
             Self::ToggleMouseCapture => "Alt+X",
             Self::OpenExternalUrl => "o",
             Self::RefreshAll => "r",
-            Self::ToggleDensity | Self::InterruptRun => "",
+            Self::CycleTheme | Self::ShowSplash | Self::ToggleDensity | Self::InterruptRun => "",
             Self::ShowHelp => "?",
             Self::Quit => "q",
         }
@@ -373,6 +379,8 @@ fn execute_palette_command(
         PaletteCommand::ToggleToolCalls => {
             state.apply_key_action(KeyAction::ToggleToolCalls, effects);
         }
+        PaletteCommand::CycleTheme => state.cycle_theme(),
+        PaletteCommand::ShowSplash => state.trigger_splash(),
         PaletteCommand::ToggleDensity => state.toggle_density(),
         PaletteCommand::CycleImageMode => {
             state.apply_key_action(KeyAction::CycleImageMode, effects);

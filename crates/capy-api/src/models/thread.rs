@@ -80,7 +80,8 @@ pub struct ThreadAsk {
 pub struct ThreadCaptain {
     pub jam_id: String,
     pub name: String,
-    pub avatar: CaptainAvatar,
+    #[serde(default)]
+    pub avatar: Option<CaptainAvatar>,
 }
 
 /// Linked Linear issue summary embedded on a thread.

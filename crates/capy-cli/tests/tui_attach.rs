@@ -2019,3 +2019,77 @@ fn attach_mouse_click_hit_testing_and_wheel_routing() {
     assert_eq!(state.selected_model.as_deref(), Some("openai/gpt-5.4"));
     assert!(state.modal.is_none());
 }
+
+#[test]
+fn slash_theme_and_splash_update_attach_state_live() {
+    use capy_ai::config::ThemePreset;
+
+    let mut state = AttachState::new("jam_01M9TESTTHREAD0000000001", false, true);
+    let _ = reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![],
+            subagents: vec![],
+        },
+    );
+    assert_eq!(state.theme_preset, ThemePreset::Auto);
+
+    // Focus composer and run '/theme capy-warm'.
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    for ch in "/theme capy-warm".chars() {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.theme_preset, ThemePreset::CapyWarm);
+
+    // Run '/theme' without args to cycle to Catppuccin.
+    for ch in "/theme".chars() {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.theme_preset, ThemePreset::Catppuccin);
+
+    // Run '/splash', verify rendered splash, then dismiss with a key.
+    for ch in "/splash".chars() {
+        let _ = reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(state.splash.active);
+    let theme = Theme::with_preset(true, ColorSupport::TrueColor, state.theme_preset);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(80, 22)).expect("test term");
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw attach splash");
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(screen.contains("capy") && screen.contains("catppuccin"));
+
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char(' '), KeyModifiers::NONE)),
+    );
+    assert!(!state.splash.active);
+}

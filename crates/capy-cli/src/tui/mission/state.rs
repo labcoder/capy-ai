@@ -9,14 +9,15 @@ use capy_api::models::{
     ModelListResponse, Project, Subagent, Thread, ThreadAskKind, ThreadStatus,
 };
 use capy_api::stream::StreamFrame;
-use crossterm::event::{KeyEvent, MouseEvent};
+use crossterm::event::{KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 use image::DynamicImage;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui_textarea::TextArea;
 
-use crate::config::UiDensity;
+use crate::config::{ThemePreset, UiDensity};
 use crate::term::osc7501::{BlockedKind, StatusRecord};
+use crate::tui::dither::SplashState;
 use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
 use crate::tui::keymap::Focus;
 use crate::tui::mission::MissionView;
@@ -179,6 +180,17 @@ pub enum MissionAction {
         thread_id: String,
         file_id: String,
     },
+    AvatarImageLoaded {
+        key: String,
+        image: Arc<DynamicImage>,
+    },
+    AvatarImageFailed {
+        key: String,
+        error: String,
+    },
+    AvatarImageTooLarge {
+        key: String,
+    },
     OverviewLoaded {
         projects: Vec<Project>,
         issue_states: Vec<IssueState>,
@@ -262,7 +274,12 @@ pub struct MissionState {
     pub dirty: bool,
     pub image_mode: ImageMode,
     pub image_config: ImageConfig,
+    pub avatar_cache: ImageCache,
     pub density: UiDensity,
+    pub theme_preset: ThemePreset,
+    pub splash: SplashState,
+    pub backdrop_phase: f32,
+    pub reduced_motion: bool,
     pub model_catalog: Vec<ModelEntry>,
     pub default_model_id: Option<String>,
     pub layout: MissionHitMap,
@@ -318,7 +335,12 @@ impl MissionState {
             dirty: true,
             image_mode: ImageMode::Auto,
             image_config: ImageConfig::for_tests(),
+            avatar_cache: ImageCache::new(),
             density: UiDensity::Comfortable,
+            theme_preset: ThemePreset::Auto,
+            splash: SplashState::default(),
+            backdrop_phase: 0.0,
+            reduced_motion: false,
             model_catalog: Vec::new(),
             default_model_id: None,
             layout: MissionHitMap::default(),
@@ -345,6 +367,64 @@ impl MissionState {
             chat.density = density;
         }
         self
+    }
+
+    /// Configures the active theme preset.
+    #[must_use]
+    pub fn with_theme_preset(mut self, preset: ThemePreset) -> Self {
+        self.theme_preset = preset;
+        if let Some(chat) = &mut self.chat {
+            chat.theme_preset = preset;
+        }
+        self
+    }
+
+    /// Enables or disables the startup welcome splash overlay.
+    #[must_use]
+    pub const fn with_splash(mut self, enabled: bool) -> Self {
+        self.splash = SplashState::new(enabled);
+        self
+    }
+
+    /// Configures reduced-motion preference for ambient backdrop/splash animation.
+    #[must_use]
+    pub fn with_reduced_motion(mut self, reduced: bool) -> Self {
+        self.reduced_motion = reduced;
+        if let Some(chat) = &mut self.chat {
+            chat.reduced_motion = reduced;
+        }
+        self
+    }
+
+    /// Cycles the active theme preset live.
+    pub fn cycle_theme(&mut self) {
+        self.theme_preset = self.theme_preset.cycle();
+        if let Some(chat) = &mut self.chat {
+            chat.theme_preset = self.theme_preset;
+        }
+        self.status_toast = Some(format!("Theme: {}", self.theme_preset.as_str()));
+        self.dirty = true;
+    }
+
+    /// Brings up the Capy welcome splash overlay on demand.
+    pub fn trigger_splash(&mut self) {
+        self.splash.trigger();
+        self.dirty = true;
+    }
+
+    /// Returns `true` when a subtle ambient dither backdrop or splash needs 8 fps ticks.
+    pub fn has_ambient_backdrop(&self) -> bool {
+        if self.splash.active {
+            return true;
+        }
+        match self.view {
+            MissionView::Captains => self
+                .chat
+                .as_ref()
+                .is_none_or(AttachState::has_ambient_backdrop),
+            MissionView::Inbox => self.inbox_items().is_empty(),
+            MissionView::Overview => false,
+        }
     }
 
     /// Toggles live UI density between `comfortable` and `compact`.
@@ -453,6 +533,12 @@ impl MissionState {
         next_chat.image_config = self.image_config;
         next_chat.image_cache = prev_image_cache;
         next_chat.density = self.density;
+        next_chat.theme_preset = self.theme_preset;
+        next_chat.reduced_motion = self.reduced_motion;
+        next_chat.backdrop_phase = self.backdrop_phase;
+        if let Some(cap) = self.tree.captains.iter().find(|c| c.id == thread_id) {
+            next_chat.captain_badge = Some((cap.name.clone(), cap.avatar.clone()));
+        }
         next_chat.is_mission_chat = true;
         next_chat.model_catalog.clone_from(&self.model_catalog);
         next_chat
@@ -593,6 +679,22 @@ impl MissionState {
 pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEffect> {
     let mut effects = Vec::new();
 
+    if state.splash.active {
+        match &action {
+            MissionAction::Key(key) if key.kind == KeyEventKind::Press => {
+                state.splash.dismiss();
+                state.dirty = true;
+                return effects;
+            }
+            MissionAction::Mouse(mouse) if matches!(mouse.kind, MouseEventKind::Down(_)) => {
+                state.splash.dismiss();
+                state.dirty = true;
+                return effects;
+            }
+            _ => {}
+        }
+    }
+
     match action {
         MissionAction::Key(key) => {
             let mapped =
@@ -635,15 +737,25 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
             for id in cleared {
                 state.inbox_reply_states.remove(&id);
             }
-            if let Some(active_id) = state.active_thread_id.clone()
-                && let Some(fresh) = state.tree.find_thread(&active_id)
+            if let Some(cap_id) = state.digest.captain_id.as_deref()
+                && let Some(cap) = state.tree.captains.iter().find(|c| c.id == cap_id)
             {
-                forward_attach(
-                    state,
-                    &active_id,
-                    AttachAction::ThreadRefreshed(Box::new(fresh)),
-                    &mut effects,
-                );
+                state.digest.captain_avatar.clone_from(&cap.avatar);
+            }
+            if let Some(active_id) = state.active_thread_id.clone() {
+                if let Some(cap) = state.tree.captains.iter().find(|c| c.id == active_id)
+                    && let Some(chat) = &mut state.chat
+                {
+                    chat.captain_badge = Some((cap.name.clone(), cap.avatar.clone()));
+                }
+                if let Some(fresh) = state.tree.find_thread(&active_id) {
+                    forward_attach(
+                        state,
+                        &active_id,
+                        AttachAction::ThreadRefreshed(Box::new(fresh)),
+                        &mut effects,
+                    );
+                }
             }
             state.clamp_inbox_cursor();
             state.dirty = true;
@@ -894,6 +1006,18 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
                 &mut effects,
             );
         }
+        MissionAction::AvatarImageLoaded { key, image } => {
+            state.avatar_cache.insert_decoded(key, image);
+            state.dirty = true;
+        }
+        MissionAction::AvatarImageFailed { key, error } => {
+            state.avatar_cache.mark_failed(key, error);
+            state.dirty = true;
+        }
+        MissionAction::AvatarImageTooLarge { key } => {
+            state.avatar_cache.mark_too_large(key);
+            state.dirty = true;
+        }
         MissionAction::OverviewLoaded {
             projects,
             issue_states,
@@ -915,6 +1039,18 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
                 && chat.is_streaming()
             {
                 chat.spinner_tick = chat.spinner_tick.wrapping_add(1);
+            }
+            if state.splash.active {
+                let _ = state.splash.advance(125, state.reduced_motion);
+                if !state.reduced_motion || !state.splash.active {
+                    state.dirty = true;
+                }
+            } else if state.has_ambient_backdrop() && !state.reduced_motion {
+                state.backdrop_phase = (state.backdrop_phase + 0.125) % 1024.0;
+                if let Some(chat) = &mut state.chat {
+                    chat.backdrop_phase = state.backdrop_phase;
+                }
+                state.dirty = true;
             }
         }
         MissionAction::FreshnessUpdated(secs) => {

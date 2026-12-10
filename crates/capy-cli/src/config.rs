@@ -20,6 +20,41 @@ pub const ENV_CONFIG_PATH: &str = "CAPY_CONFIG";
 pub const ENV_API_BASE_URL: &str = "CAPY_API_BASE_URL";
 /// Environment variable overriding the default project selector.
 pub const ENV_PROJECT: &str = "CAPY_PROJECT";
+/// Environment variable disabling the startup welcome splash in `capy tui`.
+pub const ENV_NO_SPLASH: &str = "CAPY_NO_SPLASH";
+
+/// Resolves whether the startup welcome splash should display in `capy tui`.
+pub fn resolve_splash_enabled(no_splash_flag: bool, config_splash: bool, is_tty: bool) -> bool {
+    resolve_splash_with_env(no_splash_flag, config_splash, is_tty, |key| {
+        std::env::var(key).ok()
+    })
+}
+
+/// Pure splash-enablement check parameterized over env lookup for testing.
+pub fn resolve_splash_with_env<F>(
+    no_splash_flag: bool,
+    config_splash: bool,
+    is_tty: bool,
+    mut env_lookup: F,
+) -> bool
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    if !is_tty || no_splash_flag {
+        return false;
+    }
+    if let Some(val) = env_lookup(ENV_NO_SPLASH) {
+        let trimmed = val.trim();
+        if trimmed.eq_ignore_ascii_case("1")
+            || trimmed.eq_ignore_ascii_case("true")
+            || trimmed.eq_ignore_ascii_case("yes")
+            || trimmed.eq_ignore_ascii_case("on")
+        {
+            return false;
+        }
+    }
+    config_splash
+}
 
 /// Layout density for `capy attach` and `capy tui`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
@@ -71,16 +106,118 @@ impl<'de> Deserialize<'de> for UiDensity {
     }
 }
 
+/// Color theme presets for `capy attach` and `capy tui`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemePreset {
+    #[default]
+    Auto,
+    CapyWarm,
+    Catppuccin,
+    TokyoNight,
+    CharmRose,
+    Mono,
+}
+
+impl ThemePreset {
+    /// All presets in cycling order.
+    pub const ALL: &'static [Self] = &[
+        Self::Auto,
+        Self::CapyWarm,
+        Self::Catppuccin,
+        Self::TokyoNight,
+        Self::CharmRose,
+        Self::Mono,
+    ];
+
+    /// Canonical lowercase kebab-case label for config, CLI output, and toasts.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::CapyWarm => "capy-warm",
+            Self::Catppuccin => "catppuccin",
+            Self::TokyoNight => "tokyo-night",
+            Self::CharmRose => "charm-rose",
+            Self::Mono => "mono",
+        }
+    }
+
+    /// Cycles to the next theme preset.
+    #[must_use]
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::Auto => Self::CapyWarm,
+            Self::CapyWarm => Self::Catppuccin,
+            Self::Catppuccin => Self::TokyoNight,
+            Self::TokyoNight => Self::CharmRose,
+            Self::CharmRose => Self::Mono,
+            Self::Mono => Self::Auto,
+        }
+    }
+
+    /// Strict parser used by `capy config set` and `/theme <name>`.
+    pub fn parse_strict(raw: &str) -> Option<Self> {
+        let normalized = raw.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "auto" | "default" => Some(Self::Auto),
+            "capy-warm" | "capywarm" | "capy_warm" | "warm" | "capy" => Some(Self::CapyWarm),
+            "catppuccin" => Some(Self::Catppuccin),
+            "tokyo-night" | "tokyonight" | "tokyo_night" | "tokyo" => Some(Self::TokyoNight),
+            "charm-rose" | "charmrose" | "charm_rose" | "charm" | "rose" => Some(Self::CharmRose),
+            "mono" | "monochrome" => Some(Self::Mono),
+            _ => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ThemePreset {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = Option::<String>::deserialize(deserializer).unwrap_or(None);
+        Ok(raw
+            .as_deref()
+            .and_then(Self::parse_strict)
+            .unwrap_or(Self::Auto))
+    }
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_true(v: &bool) -> bool {
+    *v
+}
+
 /// Persistent `[ui]` preferences stored in config.toml.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UiConfig {
     #[serde(default)]
     pub density: UiDensity,
+    #[serde(default)]
+    pub theme: ThemePreset,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub splash: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            density: UiDensity::Comfortable,
+            theme: ThemePreset::Auto,
+            splash: true,
+        }
+    }
 }
 
 impl UiConfig {
     const fn is_default(&self) -> bool {
         matches!(self.density, UiDensity::Comfortable)
+            && matches!(self.theme, ThemePreset::Auto)
+            && self.splash
     }
 }
 
@@ -561,6 +698,7 @@ mod tests {
             base_url: Some("https://staging.capy.ai/api/v1".to_owned()),
             ui: UiConfig {
                 density: UiDensity::Compact,
+                ..UiConfig::default()
             },
         };
         updated.save_atomic(&path).expect("atomic overwrite");
@@ -632,5 +770,47 @@ density = "ultra-wide"
         )
         .expect("parse");
         assert_eq!(omitted.ui.density, UiDensity::Comfortable);
+        assert_eq!(omitted.ui.theme, ThemePreset::Auto);
+        assert!(omitted.ui.splash);
+
+        let unknown_theme: Config = toml::from_str(
+            r#"[ui]
+theme = "neon-future"
+"#,
+        )
+        .expect("lenient theme parse");
+        assert_eq!(unknown_theme.ui.theme, ThemePreset::Auto);
+    }
+
+    #[test]
+    fn theme_preset_cycles_and_splash_env_precedence_works() {
+        let mut preset = ThemePreset::Auto;
+        let mut visited = vec![preset];
+        for _ in 0..ThemePreset::ALL.len() {
+            preset = preset.cycle();
+            visited.push(preset);
+        }
+        assert_eq!(visited.first(), visited.last());
+        assert_eq!(
+            ThemePreset::parse_strict("capy-warm"),
+            Some(ThemePreset::CapyWarm)
+        );
+        assert_eq!(
+            ThemePreset::parse_strict("tokyo-night"),
+            Some(ThemePreset::TokyoNight)
+        );
+        assert_eq!(
+            ThemePreset::parse_strict("charm-rose"),
+            Some(ThemePreset::CharmRose)
+        );
+        assert_eq!(ThemePreset::parse_strict("invalid"), None);
+
+        assert!(resolve_splash_with_env(false, true, true, |_| None));
+        assert!(!resolve_splash_with_env(true, true, true, |_| None));
+        assert!(!resolve_splash_with_env(false, false, true, |_| None));
+        assert!(!resolve_splash_with_env(false, true, false, |_| None));
+        assert!(!resolve_splash_with_env(false, true, true, |k| {
+            (k == ENV_NO_SPLASH).then(|| "1".to_owned())
+        }));
     }
 }

@@ -1205,3 +1205,35 @@ google/gemini-4-hydrogen
         tsv.contains("google/gemini-4-hydrogen	Gemini 4 Hydrogen	Capy API	capy	minimal, low, high")
     );
 }
+
+#[test]
+fn config_set_ui_theme_and_splash_persist_and_show_in_json() {
+    let dir = TempDir::new("config-ui");
+
+    let set_theme = run_capy(
+        &dir.config_path(),
+        &["config", "set", "ui.theme", "capy-warm"],
+        &[],
+    );
+    assert_eq!(set_theme.status.code(), Some(0));
+
+    let set_splash = run_capy(
+        &dir.config_path(),
+        &["config", "set", "ui.splash", "false"],
+        &[],
+    );
+    assert_eq!(set_splash.status.code(), Some(0));
+
+    let bad_theme = run_capy(
+        &dir.config_path(),
+        &["config", "set", "ui.theme", "not-a-theme"],
+        &[],
+    );
+    assert_eq!(bad_theme.status.code(), Some(2));
+
+    let show_out = run_capy(&dir.config_path(), &["config", "show", "--json"], &[]);
+    assert_eq!(show_out.status.code(), Some(0));
+    let parsed: Value = serde_json::from_slice(&show_out.stdout).expect("config json");
+    assert_eq!(parsed["uiTheme"].as_str(), Some("capy-warm"));
+    assert_eq!(parsed["uiSplash"].as_bool(), Some(false));
+}
