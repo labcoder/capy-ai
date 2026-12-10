@@ -8,6 +8,7 @@ pub mod config;
 pub mod exit;
 pub mod output;
 pub mod term;
+pub mod tui;
 
 use clap::Parser as _;
 

@@ -19,7 +19,7 @@ use crate::output::{OutputConfig, enum_label};
 use crate::term::sanitize::sanitize_single_line;
 
 /// Maximum valid 26-char Crockford Base32 ULID; `before=<MAX>` returns the newest page without HTTP 400.
-const MAX_ULID_CURSOR: &str = "7ZZZZZZZZZZZZZZZZZZZZZZZZZ";
+pub(crate) const MAX_ULID_CURSOR: &str = "7ZZZZZZZZZZZZZZZZZZZZZZZZZ";
 
 pub struct SendParams {
     pub thread_id: String,
@@ -466,7 +466,7 @@ fn sanitize_multiline_message(input: &str) -> String {
         .collect()
 }
 
-async fn upload_attachments(
+pub(crate) async fn upload_attachments(
     client: &CapyClient,
     paths: &[PathBuf],
 ) -> Result<Vec<MessageFile>, CliError> {
@@ -577,7 +577,7 @@ async fn fetch_tail_cursor(
     Ok((cursor, TranscriptReducer::with_messages(page.items)))
 }
 
-fn select_tail_cursor(page: &MessagePage) -> Option<String> {
+pub(crate) fn select_tail_cursor(page: &MessagePage) -> Option<String> {
     page.cursor
         .as_deref()
         .filter(|s| !s.is_empty())
@@ -597,7 +597,7 @@ fn select_tail_cursor(page: &MessagePage) -> Option<String> {
         })
 }
 
-fn is_ulid_cursor(id: &str) -> bool {
+pub(crate) fn is_ulid_cursor(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() == 26
         && matches!(bytes[0], b'0'..=b'7')

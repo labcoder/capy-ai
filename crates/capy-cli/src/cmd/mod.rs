@@ -35,6 +35,23 @@ pub async fn dispatch(args: Args) -> Result<ExitCode, CliError> {
     validate_command(&command)?;
 
     match command {
+        Command::Attach {
+            thread_id,
+            subagents,
+            reduced_motion,
+            no_mouse,
+        } => {
+            crate::tui::run_attach(
+                crate::tui::AttachParams {
+                    thread_id,
+                    subagents,
+                    reduced_motion,
+                    no_mouse,
+                },
+                out,
+            )
+            .await
+        }
         Command::Auth { command } => auth::run(command, out).await,
         Command::Config { command } => config::run(command, out),
         Command::Doctor => doctor::run(out).await,
