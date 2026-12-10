@@ -4,8 +4,10 @@
 network client knows nothing about terminals, and the binary owns every byte it
 prints.
 
-> **Status: scaffold.** This page describes the target architecture; only the
-> crate boundary, error types, and CLI entry point exist today.
+> **Status: `capy-api` REST client landed.** `capy-api` implements auth redaction,
+> typed `_tag` errors, `reqwest` (`rustls` + `ring`) transport with bounded retries,
+> pagination, lenient OpenAPI models, and REST endpoints. SSE streaming (`stream.rs`)
+> and `capy-cli` subcommands / TUI remain planned.
 
 ## Crates
 
@@ -44,24 +46,26 @@ flowchart LR
 TUI widget is entirely the binary's decision, which keeps the formatting layer
 testable apart from the transport layer.
 
-### Planned module layout
+### Module layout
 
 ```
 crates/capy-api/src/
-  lib.rs          crate docs, re-exports
-  error.rs        ApiError
-  auth.rs         credential resolution and redaction
-  client.rs       reqwest client, base URL, retry/backoff
-  models/         serde types for projects, captains, threads, messages, files
-  stream.rs       SSE framing, Last-Event-ID resume, turn reduction
+  lib.rs          crate docs, public re-exports, API_BASE_URL
+  auth.rs         ApiKey newtype with prefix check and Debug/Display redaction
+  error.rs        typed ApiError mapping Capy _tag error payloads
+  client.rs       CapyClient (reqwest rustls+ring), URL builder, idempotent retry/backoff
+  pagination.rs   Page<T>, query params, and collect_all helper
+  models/         lenient serde models (common, project, captain, thread, message, file, subagent, usage)
+  endpoints/      resource methods (projects, captains, threads, messages, files, subagents, usage)
+  stream.rs       [planned] SSE framing, Last-Event-ID resume, turn reduction
 
 crates/capy-cli/src/
   main.rs         entry point
   cli.rs          clap definitions
-  output/         table, JSON, TSV, and quiet renderers
-  commands/       one module per command group
-  tui/            app state, views, keymaps, terminal setup/teardown
-  rex/            managed Lua config for Rex
+  output/         [planned] table, JSON, TSV, and quiet renderers
+  commands/       [planned] one module per command group
+  tui/            [planned] app state, views, keymaps, terminal setup/teardown
+  rex/            [planned] managed Lua config for Rex
 ```
 
 ## Key decisions

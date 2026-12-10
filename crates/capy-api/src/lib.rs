@@ -7,9 +7,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod auth;
+pub mod client;
+pub mod endpoints;
 pub mod error;
+pub mod models;
+pub mod pagination;
 
+pub use auth::ApiKey;
+pub use client::{CapyClient, CapyClientBuilder};
 pub use error::ApiError;
+pub use pagination::{ForwardPageParams, Page, PageParams, TranscriptPageParams, collect_all};
 
 /// Base URL of the Capy public API.
 pub const API_BASE_URL: &str = "https://api.capy.ai/api/v1";
