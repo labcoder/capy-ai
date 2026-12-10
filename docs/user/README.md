@@ -3,9 +3,10 @@
 `capy` is an unofficial command-line client for Capy AI. It runs wherever your
 terminal runs and talks to the Capy public API (`https://api.capy.ai/api/v1`).
 
-> **Status: early v0.1 development.** This page describes the intended product;
-> commands marked *planned* are not implemented yet. Today the binary ships only
-> `--version` and `--help`.
+> **Status: v1 core CLI implemented.** Auth, configuration, diagnostics,
+> projects, captains/crew, threads, messaging, attachments, subagents, and live
+> SSE tailing are implemented. `capy attach`, `capy tui`, and `capy rex`
+> remain *planned*.
 
 ## How it works
 
@@ -27,11 +28,11 @@ Piped output is plain and stable (TSV or JSON) so `capy` composes with `jq`,
 `fzf`, and scripts. `--json` emits one JSON document; `--quiet` emits canonical
 IDs only.
 
-## Planned command groups
+## Command groups
 
-Each group below is planned work, listed so you know what is coming.
+See the full [CLI reference](cli.md) for flags, piping, JSON/TSV formats, and exit codes.
 
-### Auth and configuration *(planned)*
+### Auth and configuration
 
 ```sh
 capy auth login          # store an API key (never passed on the command line)
@@ -44,7 +45,7 @@ capy doctor              # check auth, config, and terminal capabilities
 The API key comes from `CAPY_API_KEY` or `~/.config/capy/config.toml`, written
 with owner-only permissions.
 
-### Projects, captains, crews *(planned)*
+### Projects, captains, crews
 
 ```sh
 capy projects ls
@@ -52,7 +53,7 @@ capy captains ls --project REXC
 capy captains crew ls <CAPTAIN>
 ```
 
-### Threads and messages *(planned)*
+### Threads and messages
 
 ```sh
 capy threads ls --needs-you

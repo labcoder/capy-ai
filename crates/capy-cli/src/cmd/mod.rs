@@ -1,0 +1,144 @@
+//! Command dispatch and shared authenticated client construction.
+
+pub mod attachments;
+pub mod auth;
+pub mod captains;
+pub mod config;
+pub mod doctor;
+pub mod messages;
+pub mod projects;
+pub mod subagents;
+pub mod threads;
+
+use capy_api::{ApiKey, CapyClient};
+use clap::CommandFactory as _;
+
+use crate::cli::{Args, Command, DeliveryArg};
+use crate::config::{Config, config_path, resolve_api_key, resolve_base_url};
+use crate::exit::{CliError, ExitCode};
+use crate::output::{OutputConfig, OutputFlags};
+
+/// Executes the parsed CLI invocation and returns the mapped process exit code.
+pub async fn dispatch(args: Args) -> Result<ExitCode, CliError> {
+    let out = OutputConfig::from_flags(OutputFlags {
+        json: args.json,
+        quiet: args.quiet,
+        no_color: args.no_color,
+        no_osc: args.no_osc,
+    })?;
+    let Some(command) = args.command else {
+        Args::command().print_help().map_err(CliError::Io)?;
+        println!();
+        return Ok(ExitCode::Ok);
+    };
+
+    validate_command(&command)?;
+
+    match command {
+        Command::Auth { command } => auth::run(command, out).await,
+        Command::Config { command } => config::run(command, out),
+        Command::Doctor => doctor::run(out).await,
+        Command::Projects { command } => projects::run(command, out).await,
+        Command::Captains { command } => captains::run(command, out).await,
+        Command::Threads { command } => threads::run(command, out).await,
+        Command::Send {
+            thread_id,
+            message,
+            delivery,
+            files,
+            model,
+            reasoning,
+            wait,
+        } => {
+            messages::run_send(
+                messages::SendParams {
+                    thread_id,
+                    message,
+                    delivery,
+                    files,
+                    model,
+                    reasoning,
+                    wait,
+                },
+                out,
+            )
+            .await
+        }
+        Command::Interrupt { thread_id } => messages::run_interrupt(&thread_id, out).await,
+        Command::Messages {
+            thread_id,
+            limit,
+            before,
+            after,
+        } => messages::run_messages(&thread_id, limit, before, after, out).await,
+        Command::Tail {
+            thread_id,
+            until_run,
+            subagents,
+            since,
+        } => messages::run_tail(&thread_id, until_run, subagents, since, out).await,
+        Command::Subagents { command } => subagents::run(command, out).await,
+        Command::Attachments { command } => attachments::run(command, out).await,
+    }
+}
+
+fn validate_command(command: &Command) -> Result<(), CliError> {
+    match command {
+        Command::Send {
+            delivery,
+            wait,
+            model,
+            reasoning,
+            ..
+        } => {
+            if *wait && *delivery == DeliveryArg::Queue {
+                return Err(CliError::Usage(
+                    "--wait cannot be used with --delivery queue (queued messages do not correlate to an active run stream)".to_owned(),
+                ));
+            }
+            if reasoning.is_some() && model.is_none() {
+                return Err(CliError::Usage(
+                    "--reasoning requires --model <MODEL_ID>".to_owned(),
+                ));
+            }
+        }
+        Command::Messages { limit: Some(0), .. }
+        | Command::Threads {
+            command: crate::cli::ThreadsCommand::Ls { limit: Some(0), .. },
+        } => {
+            return Err(CliError::Usage("--limit must be at least 1".to_owned()));
+        }
+        Command::Threads {
+            command:
+                crate::cli::ThreadsCommand::New {
+                    model: None,
+                    reasoning: Some(_),
+                    ..
+                },
+        } => {
+            return Err(CliError::Usage(
+                "--reasoning requires --model <MODEL_ID>".to_owned(),
+            ));
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Loads config, resolves credentials, and constructs an authenticated `CapyClient`.
+pub(crate) fn load_authenticated_client() -> Result<(CapyClient, Config), CliError> {
+    let path = config_path()?;
+    let cfg = Config::load(&path)?;
+    let (key, _) = resolve_api_key(&cfg)?;
+    let client = build_client(key, &cfg)?;
+    Ok((client, cfg))
+}
+
+/// Builds a `CapyClient` from an explicit `ApiKey` and loaded `Config`.
+pub(crate) fn build_client(api_key: ApiKey, cfg: &Config) -> Result<CapyClient, CliError> {
+    let base_url = resolve_base_url(cfg);
+    CapyClient::builder(api_key)
+        .base_url(base_url)
+        .build()
+        .map_err(CliError::from)
+}

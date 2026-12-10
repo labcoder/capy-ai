@@ -1,9 +1,7 @@
-//! `capy` binary entry point: parse arguments and hand them to the CLI layer.
+//! `capy` binary entry point.
 
-mod cli;
+#![forbid(unsafe_code)]
 
-use clap::Parser;
-
-fn main() {
-    let _args = cli::Args::parse();
+fn main() -> std::process::ExitCode {
+    capy_ai::run()
 }
