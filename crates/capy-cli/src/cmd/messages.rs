@@ -4,8 +4,8 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use capy_api::models::{
-    Message, MessageFile, MessageSource, ModelSelection, SendMessageRequest, UploadFileSpec,
-    validate_upload_specs,
+    Message, MessageFile, MessagePage, MessageSource, ModelSelection, SendMessageRequest,
+    UploadFileSpec, validate_upload_specs,
 };
 use capy_api::stream::{
     EventStream, RunCompletion, RunPhase, StreamEvent, StreamFrame, StreamOptions,
@@ -17,6 +17,9 @@ use crate::cli::{DeliveryArg, ReasoningArg};
 use crate::exit::{CliError, ExitCode};
 use crate::output::{OutputConfig, enum_label};
 use crate::term::sanitize::sanitize_single_line;
+
+/// Maximum valid 26-char Crockford Base32 ULID; `before=<MAX>` returns the newest page without HTTP 400.
+const MAX_ULID_CURSOR: &str = "7ZZZZZZZZZZZZZZZZZZZZZZZZZ";
 
 pub struct SendParams {
     pub thread_id: String,
@@ -68,15 +71,13 @@ pub async fn run_send(params: SendParams, out: OutputConfig) -> Result<ExitCode,
         );
     }
 
-    tail_until_run(
-        &client,
-        &params.thread_id,
-        None,
-        false,
-        TranscriptReducer::new(),
-        out,
-    )
-    .await
+    let (after, reducer) = if is_ulid_cursor(&receipt.id) {
+        (Some(receipt.id.clone()), TranscriptReducer::new())
+    } else {
+        fetch_tail_cursor(&client, &params.thread_id).await?
+    };
+
+    tail_until_run(&client, &params.thread_id, after, false, reducer, out).await
 }
 
 pub async fn run_interrupt(thread_id: &str, out: OutputConfig) -> Result<ExitCode, CliError> {
@@ -152,19 +153,7 @@ pub async fn run_tail(
     let (initial_after, reducer) = if let Some(cursor) = since {
         (Some(cursor), TranscriptReducer::new())
     } else {
-        // Fetch tail page first so SSE does not replay full history from message 1.
-        let page = client
-            .list_messages(
-                thread_id,
-                &TranscriptPageParams {
-                    after: None,
-                    before: Some(String::new()),
-                    limit: Some(20),
-                },
-            )
-            .await?;
-        let last_id = page.items.last().map(|m| m.id.clone());
-        (last_id, TranscriptReducer::with_messages(page.items))
+        fetch_tail_cursor(&client, thread_id).await?
     };
 
     if until_run {
@@ -567,5 +556,128 @@ fn guess_media_type(path: &Path) -> &'static str {
         Some("webm") => "video/webm",
         Some("zip") => "application/zip",
         _ => "application/octet-stream",
+    }
+}
+
+async fn fetch_tail_cursor(
+    client: &CapyClient,
+    thread_id: &str,
+) -> Result<(Option<String>, TranscriptReducer), CliError> {
+    let page = client
+        .list_messages(
+            thread_id,
+            &TranscriptPageParams {
+                after: None,
+                before: Some(MAX_ULID_CURSOR.to_owned()),
+                limit: Some(20),
+            },
+        )
+        .await?;
+    let cursor = select_tail_cursor(&page);
+    Ok((cursor, TranscriptReducer::with_messages(page.items)))
+}
+
+fn select_tail_cursor(page: &MessagePage) -> Option<String> {
+    page.cursor
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| {
+            page.items
+                .iter()
+                .rev()
+                .find(|m| is_ulid_cursor(&m.id))
+                .map(|m| m.id.clone())
+        })
+        .or_else(|| {
+            page.before_cursor
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        })
+}
+
+fn is_ulid_cursor(id: &str) -> bool {
+    let bytes = id.as_bytes();
+    bytes.len() == 26
+        && matches!(bytes[0], b'0'..=b'7')
+        && bytes.iter().all(|b| {
+            matches!(
+                b.to_ascii_uppercase(),
+                b'0'..=b'9' | b'A'..=b'H' | b'J'..=b'K' | b'M'..=b'N' | b'P'..=b'T' | b'V'..=b'Z'
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn msg(id: &str, source: MessageSource) -> Message {
+        Message {
+            id: id.to_owned(),
+            source,
+            tool: None,
+            feedback_request: None,
+            calls: Vec::new(),
+            text: String::new(),
+            author_name: None,
+            sender: None,
+            client_key: None,
+            edit_of: None,
+            model: None,
+            model_default: None,
+            call_id: None,
+            attachments: Vec::new(),
+            references: Vec::new(),
+            created_at: "2026-12-10T00:00:00Z".to_owned(),
+        }
+    }
+
+    #[test]
+    fn recognizes_valid_crockford_ulid_cursors() {
+        assert!(is_ulid_cursor(MAX_ULID_CURSOR));
+        assert!(is_ulid_cursor("01M9F9H78TQES2FJA1GANWMGY8"));
+        assert!(!is_ulid_cursor("call_abc123"));
+        assert!(!is_ulid_cursor("toolu_01M9F9H78TQES2FJA1GANW"));
+        assert!(!is_ulid_cursor("8ZZZZZZZZZZZZZZZZZZZZZZZZZ"));
+        assert!(!is_ulid_cursor("01M9F9H78TQES2FJA1GANWMGYI"));
+        assert!(!is_ulid_cursor("short"));
+    }
+
+    #[test]
+    fn select_tail_cursor_prefers_page_cursor_then_last_ulid_then_before_cursor() {
+        let with_tool_tail = MessagePage {
+            items: vec![
+                msg("01M9F900000000000000000001", MessageSource::User),
+                msg("call_999", MessageSource::Tool),
+                msg("toolu_888", MessageSource::Tool),
+            ],
+            cursor: None,
+            before_cursor: Some("01M9F800000000000000000000".to_owned()),
+        };
+        assert_eq!(
+            select_tail_cursor(&with_tool_tail).as_deref(),
+            Some("01M9F900000000000000000001")
+        );
+
+        let with_explicit_cursor = MessagePage {
+            cursor: Some("01M9FA00000000000000000002".to_owned()),
+            ..with_tool_tail
+        };
+        assert_eq!(
+            select_tail_cursor(&with_explicit_cursor).as_deref(),
+            Some("01M9FA00000000000000000002")
+        );
+
+        let only_tool_rows = MessagePage {
+            items: vec![msg("call_1", MessageSource::Tool)],
+            cursor: None,
+            before_cursor: Some("01M9F800000000000000000000".to_owned()),
+        };
+        assert_eq!(
+            select_tail_cursor(&only_tool_rows).as_deref(),
+            Some("01M9F800000000000000000000")
+        );
     }
 }

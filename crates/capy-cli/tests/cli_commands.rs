@@ -505,10 +505,17 @@ fn tail_until_run_fetches_tail_page_and_maps_needs_you_and_failed_exit_codes() {
     let messages_page = r#"{
         "items": [
             {
-                "id": "msg_old",
+                "id": "01M9F900000000000000000001",
                 "source": "user",
                 "text": "initial",
                 "createdAt": "2026-12-10T00:00:00Z"
+            },
+            {
+                "id": "call_999",
+                "source": "tool",
+                "tool": "bash",
+                "text": "done",
+                "createdAt": "2026-12-10T00:00:05Z"
             }
         ],
         "cursor": null,
@@ -577,15 +584,64 @@ fn tail_until_run_fetches_tail_page_and_maps_needs_you_and_failed_exit_codes() {
     assert_eq!(out2.status.code(), Some(11));
 
     let reqs = server.requests();
-    assert!(
-        reqs[0]
-            .target
-            .starts_with("/api/v1/threads/jam_tail/messages?before=")
+    assert_eq!(
+        reqs[0].target,
+        "/api/v1/threads/jam_tail/messages?before=7ZZZZZZZZZZZZZZZZZZZZZZZZZ&limit=20"
     );
     assert!(
-        reqs[1]
-            .target
-            .contains("/api/v1/threads/jam_tail/stream?frames=subagent&after=msg_old&until=run")
+        reqs[1].target.contains(
+            "/api/v1/threads/jam_tail/stream?frames=subagent&after=01M9F900000000000000000001&until=run"
+        ),
+        "unexpected stream target: {}",
+        reqs[1].target
+    );
+}
+
+#[test]
+fn send_wait_passes_ulid_receipt_id_as_stream_after_cursor() {
+    let dir = TempDir::new("send-wait");
+    let sse_events = concat!(
+        "event: run\ndata: {\"phase\":\"start\"}\n\n",
+        "id: 01M9F900000000000000000003\nevent: transcript\ndata: {\"id\":\"01M9F900000000000000000003\",\"source\":\"assistant\",\"text\":\"Done\",\"createdAt\":\"2026-12-10T00:01:00Z\"}\n\n",
+        "event: done\ndata: {}\n\n"
+    );
+    let thread_idle = r#"{
+        "id": "jam_42",
+        "status": "idle",
+        "archived": false,
+        "usage": {"llmCredits":0,"imageCredits":0,"vmCredits":0,"totalCredits":0},
+        "createdAt": "2026-12-10T00:00:00Z",
+        "updatedAt": "2026-12-10T00:01:00Z",
+        "needsYou": false
+    }"#;
+    let server = MockServer::start(vec![
+        StubResponse::json(
+            200,
+            r#"{"id":"01M9F900000000000000000002","deduped":false}"#,
+        ),
+        StubResponse::sse(sse_events),
+        StubResponse::json(200, thread_idle),
+    ]);
+    let env = [
+        ("CAPY_API_BASE_URL", server.base_url.as_str()),
+        ("CAPY_API_KEY", "capy_test_token"),
+    ];
+
+    let out = run_capy(
+        &dir.config_path(),
+        &["send", "jam_42", "Ship it", "--wait", "--json"],
+        &env,
+    );
+    assert_eq!(out.status.code(), Some(0));
+
+    let reqs = server.requests();
+    assert_eq!(reqs[0].target, "/api/v1/threads/jam_42/message");
+    assert!(
+        reqs[1].target.contains(
+            "/api/v1/threads/jam_42/stream?frames=subagent&after=01M9F900000000000000000002&until=run"
+        ),
+        "unexpected stream target: {}",
+        reqs[1].target
     );
 }
 
