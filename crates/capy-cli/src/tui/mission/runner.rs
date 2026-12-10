@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use capy_api::CapyClient;
 use capy_api::models::{Captain, Thread};
-use crossterm::event::{Event, MouseEventKind};
+use crossterm::event::Event;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
@@ -154,6 +154,14 @@ pub async fn run_mission(params: MissionParams, out: OutputConfig) -> Result<Exi
     let mut focused_thread_task: Option<JoinHandle<()>> = None;
     let mut subagent_stream_task: Option<JoinHandle<()>> = None;
     let mut last_snapshot_at = Instant::now();
+
+    let models_client = client.clone();
+    let models_tx = action_tx.clone();
+    tokio::spawn(async move {
+        if let Ok(resp) = models_client.list_models().await {
+            let _ = models_tx.send(MissionAction::ModelsLoaded(resp));
+        }
+    });
 
     let mut rt = MissionRuntime {
         client: &client,
@@ -384,11 +392,7 @@ fn handle_term_event(ev: Event, state: &mut MissionState, rt: &mut MissionRuntim
     let action = match ev {
         Event::Key(key) => Some(MissionAction::Key(key)),
         Event::Paste(text) => Some(MissionAction::Paste(text)),
-        Event::Mouse(mouse) => match mouse.kind {
-            MouseEventKind::ScrollUp => Some(MissionAction::MouseScrollUp(3)),
-            MouseEventKind::ScrollDown => Some(MissionAction::MouseScrollDown(3)),
-            _ => None,
-        },
+        Event::Mouse(mouse) => Some(MissionAction::Mouse(mouse)),
         Event::FocusGained => {
             rt.motion.set_focused(true);
             Some(MissionAction::FocusChanged(true))
