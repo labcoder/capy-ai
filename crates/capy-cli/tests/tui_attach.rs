@@ -1,0 +1,830 @@
+//! Offline, deterministic tests for `capy attach` TUI contracts.
+
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use capy_ai::term::osc8::LinkSpan;
+use capy_ai::term::{ColorSupport, OscPolicy};
+use capy_ai::tui::keymap::{Focus, KeyAction, map_key};
+use capy_ai::tui::motion::{MotionController, MotionRegions, STREAM_RAIL_INTERVAL};
+use capy_ai::tui::osc_backend::Osc8Backend;
+use capy_ai::tui::state::{
+    AskReplyState, AttachAction, AttachChipStatus, AttachEffect, AttachState, ModalKind, reduce,
+};
+use capy_ai::tui::theme::Theme;
+use capy_ai::tui::widgets;
+use capy_api::models::{
+    DeliveryMode, Message, MessageAttachment, MessageAttachmentFile, MessageFile, MessageSource,
+    Subagent, SubagentStatus, Thread, ThreadAsk, ThreadAskKind, ThreadStatus, ThreadUsage,
+};
+use capy_api::stream::{AssistantFrame, RawSseFrame, StreamEvent, StreamFrame, ToolCallFrame};
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Style};
+
+fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+    KeyEvent {
+        code,
+        modifiers,
+        kind: KeyEventKind::Press,
+        state: KeyEventState::empty(),
+    }
+}
+
+fn sample_thread(ask: Option<ThreadAsk>) -> Thread {
+    let needs_you = ask.is_some();
+    Thread {
+        id: "jam_01M9TESTTHREAD0000000001".to_owned(),
+        project_id: Some("proj_1".to_owned()),
+        author_id: None,
+        previous_author_id: None,
+        title: Some("Ship capy attach TUI".to_owned()),
+        title_custom: false,
+        status: ThreadStatus::Working,
+        archived: false,
+        last_model_id: Some("anthropic/claude-sonnet-4-6".to_owned()),
+        model_default: None,
+        queued_at: None,
+        linear_issue: None,
+        pull_request_author: None,
+        usage: ThreadUsage {
+            llm_credits: 3.0,
+            vm_credits: 0.5,
+            image_credits: 0.25,
+            total_credits: 3.75,
+        },
+        created_at: "2026-12-10T00:00:00Z".to_owned(),
+        updated_at: "2026-12-10T00:01:00Z".to_owned(),
+        last_activity_at: None,
+        has_unreads: false,
+        mention_count: 0,
+        owed: false,
+        needs_you,
+        ask,
+        crew_needs_you: 0,
+        participated: true,
+        crew_mention_count: 0,
+        captain: None,
+        crew_count: None,
+        member: true,
+        subscribed: true,
+        personal: false,
+        visibility: None,
+    }
+}
+
+fn sample_subagent(id: &str, path: &str, title: &str, status: SubagentStatus) -> Subagent {
+    Subagent {
+        id: id.to_owned(),
+        thread_id: "jam_01M9TESTTHREAD0000000001".to_owned(),
+        parent_id: "jam_01M9TESTTHREAD0000000001".to_owned(),
+        subagent_path: path.to_owned(),
+        task_path: path.to_owned(),
+        project_id: Some("proj_1".to_owned()),
+        title: Some(title.to_owned()),
+        status,
+        archived: false,
+        usage: ThreadUsage {
+            llm_credits: 0.42,
+            vm_credits: 0.0,
+            image_credits: 0.0,
+            total_credits: 0.42,
+        },
+        created_at: "2026-12-10T00:00:00Z".to_owned(),
+        updated_at: "2026-12-10T00:01:00Z".to_owned(),
+        last_activity_at: None,
+    }
+}
+
+fn sample_message(id: &str, source: MessageSource, text: &str, tool: Option<&str>) -> Message {
+    Message {
+        id: id.to_owned(),
+        source,
+        tool: tool.map(ToOwned::to_owned),
+        feedback_request: None,
+        calls: Vec::new(),
+        text: text.to_owned(),
+        author_name: None,
+        sender: None,
+        client_key: None,
+        edit_of: None,
+        model: None,
+        model_default: None,
+        call_id: None,
+        attachments: Vec::new(),
+        references: Vec::new(),
+        created_at: "2026-12-10T00:00:00Z".to_owned(),
+    }
+}
+
+fn buffer_to_string(buf: &Buffer) -> String {
+    let mut out = String::new();
+    for y in buf.area.y..buf.area.bottom() {
+        for x in buf.area.x..buf.area.right() {
+            if let Some(cell) = buf.cell((x, y)) {
+                out.push_str(cell.symbol());
+            }
+        }
+        out.push('\n');
+    }
+    out
+}
+
+#[test]
+fn focus_modal_keymap_keeps_composer_typing_literal_and_avoids_terminal_collisions() {
+    // Printable navigation keys and digits MUST remain literal in Composer.
+    for ch in ['j', 'k', 'q', 's', 'o', '?', ':', '1', '2', '3', '4', '5'] {
+        let ev = key(KeyCode::Char(ch), KeyModifiers::NONE);
+        assert_eq!(
+            map_key(Focus::Composer, ev, false),
+            KeyAction::ComposerInput(ev),
+            "char '{ch}' must stay literal in Composer"
+        );
+    }
+    // Tab stays literal in Composer, while focusing Composer from Transcript.
+    let tab = key(KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(
+        map_key(Focus::Composer, tab, false),
+        KeyAction::ComposerInput(tab)
+    );
+    assert_eq!(
+        map_key(Focus::Transcript, tab, false),
+        KeyAction::FocusComposer
+    );
+
+    // Emacs composer bindings Ctrl+D / Ctrl+K / Ctrl+M must NOT hijack composer shortcuts.
+    for ch in ['d', 'k', 'm'] {
+        let ctrl_ev = key(KeyCode::Char(ch), KeyModifiers::CONTROL);
+        assert_eq!(
+            map_key(Focus::Composer, ctrl_ev, false),
+            KeyAction::ComposerInput(ctrl_ev),
+            "Ctrl+{ch} must never trigger modal/delivery actions in Composer"
+        );
+    }
+
+    // Enter sends (or confirms pending attach chip) and NEVER opens model picker.
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            key(KeyCode::Enter, KeyModifiers::NONE),
+            false
+        ),
+        KeyAction::ComposerSubmit
+    );
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            key(KeyCode::Enter, KeyModifiers::NONE),
+            true
+        ),
+        KeyAction::ConfirmAttachChip
+    );
+
+    // Shift+Enter, Alt+Enter, and Ctrl+J all insert newlines.
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            key(KeyCode::Enter, KeyModifiers::SHIFT),
+            false
+        ),
+        KeyAction::ComposerNewline
+    );
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            key(KeyCode::Enter, KeyModifiers::ALT),
+            false
+        ),
+        KeyAction::ComposerNewline
+    );
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            key(KeyCode::Char('j'), KeyModifiers::CONTROL),
+            false
+        ),
+        KeyAction::ComposerNewline
+    );
+
+    // Alt+D / F2 cycle delivery; Alt+M / F3 open model picker.
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            key(KeyCode::Char('d'), KeyModifiers::ALT),
+            false
+        ),
+        KeyAction::CycleDelivery
+    );
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            key(KeyCode::F(2), KeyModifiers::NONE),
+            false
+        ),
+        KeyAction::CycleDelivery
+    );
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            key(KeyCode::Char('m'), KeyModifiers::ALT),
+            false
+        ),
+        KeyAction::OpenModelPicker
+    );
+    assert_eq!(
+        map_key(
+            Focus::Composer,
+            key(KeyCode::F(3), KeyModifiers::NONE),
+            false
+        ),
+        KeyAction::OpenModelPicker
+    );
+
+    // Key release events under Kitty REPORT_EVENT_TYPES are ignored.
+    let mut release = key(KeyCode::Char('q'), KeyModifiers::NONE);
+    release.kind = KeyEventKind::Release;
+    assert_eq!(map_key(Focus::Transcript, release, false), KeyAction::Noop);
+}
+
+#[test]
+fn reducer_cycles_delivery_opens_model_picker_and_inserts_newlines_in_composer() {
+    let mut state = AttachState::new("jam_1", false, true);
+    assert_eq!(state.delivery, DeliveryMode::Steer);
+
+    // Focus composer with 'i'.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.focus, Focus::Composer);
+
+    // Type "hello", Shift+Enter newline, "world", Alt+Enter newline, "q".
+    for ch in "hello".chars() {
+        reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::SHIFT)),
+    );
+    for ch in "world".chars() {
+        reduce(
+            &mut state,
+            AttachAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::ALT)),
+    );
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('q'), KeyModifiers::NONE)),
+    );
+
+    assert!(!state.should_quit, "'q' in composer must never quit");
+    assert_eq!(state.composer.lines(), &["hello", "world", "q"]);
+
+    // Cycle delivery with Alt+D: Steer -> Interrupt -> Queue -> Steer.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('d'), KeyModifiers::ALT)),
+    );
+    assert_eq!(state.delivery, DeliveryMode::Interrupt);
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::F(2), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.delivery, DeliveryMode::Queue);
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('d'), KeyModifiers::ALT)),
+    );
+    assert_eq!(state.delivery, DeliveryMode::Steer);
+
+    // Alt+M opens model picker modal; Esc returns to Composer.
+    let fx = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('m'), KeyModifiers::ALT)),
+    );
+    assert!(matches!(state.modal, Some(ModalKind::ModelPicker { .. })));
+    assert_eq!(state.focus, Focus::Modal);
+    assert!(fx.contains(&AttachEffect::TriggerModalMotion));
+
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    assert!(state.modal.is_none());
+    assert_eq!(state.focus, Focus::Composer);
+}
+
+#[test]
+fn paste_local_file_path_queues_unconfirmed_chip_without_uploading_until_confirmed() {
+    let dir = std::env::temp_dir().join(format!("capy-tui-paste-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let file_path = dir.join("diagram.png");
+    std::fs::write(&file_path, b"fake-png-bytes").expect("write temp file");
+    let raw_paste = file_path.to_string_lossy().into_owned();
+
+    let mut state = AttachState::new("jam_paste", false, true);
+
+    // 1. Bracketed paste of a local file path queues an unconfirmed chip and emits ZERO effects.
+    let effects = reduce(&mut state, AttachAction::Paste(raw_paste.clone()));
+    assert!(effects.is_empty(), "paste must never auto-upload silently");
+    assert_eq!(state.focus, Focus::Composer);
+    assert_eq!(state.pending_chips.len(), 1);
+    assert_eq!(state.pending_chips[0].status, AttachChipStatus::Unconfirmed);
+
+    // 2. Pressing Esc cancels the unconfirmed chip and pastes raw text literally into composer.
+    let esc_effects = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    assert!(esc_effects.is_empty(), "Esc must not trigger upload");
+    assert_eq!(state.pending_chips.len(), 0);
+    assert_eq!(state.composer.lines().join("\n"), raw_paste);
+    assert_eq!(state.focus, Focus::Composer);
+
+    // 3. Clear composer, paste again, then press Enter to explicitly confirm upload.
+    state.composer = ratatui_textarea::TextArea::default();
+    let effects2 = reduce(&mut state, AttachAction::Paste(raw_paste));
+    assert_eq!(effects2.len(), 0);
+    assert_eq!(state.pending_chips.len(), 1);
+    let chip_id = state.pending_chips[0].id;
+
+    let confirm_effects = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(
+        confirm_effects,
+        vec![AttachEffect::UploadFile {
+            chip_id,
+            path: file_path.clone(),
+        }]
+    );
+    assert_eq!(state.pending_chips[0].status, AttachChipStatus::Uploading);
+
+    // 4. Complete upload, then Enter submits message with uploaded MessageFile attached.
+    let uploaded = MessageFile {
+        file_id: "file_123".to_owned(),
+        name: "diagram.png".to_owned(),
+    };
+    reduce(
+        &mut state,
+        AttachAction::ChipUploaded {
+            chip_id,
+            file: uploaded.clone(),
+        },
+    );
+    let send_effects = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(send_effects.iter().any(|e| matches!(
+        e,
+        AttachEffect::SendMessage { files, delivery, .. }
+            if files == &vec![uploaded.clone()] && *delivery == DeliveryMode::Steer
+    )));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn conversation_ask_shows_refreshing_until_refetch_confirms_cleared() {
+    let mut state = AttachState::new("jam_ask", false, true);
+    let ask_thread = sample_thread(Some(ThreadAsk {
+        key: "ask_1".to_owned(),
+        kind: ThreadAskKind::Conversation,
+        request_kind: None,
+        text: Some("Approve deploy?".to_owned()),
+        cause_key: None,
+    }));
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(ask_thread),
+            messages: Vec::new(),
+            subagents: Vec::new(),
+        },
+    );
+
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    state.composer.insert_str("Yes, deploy now");
+    let send_fx = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(send_fx.iter().any(|e| matches!(
+        e,
+        AttachEffect::SendMessage {
+            was_conversation_ask: true,
+            ..
+        }
+    )));
+
+    let ack_fx = reduce(
+        &mut state,
+        AttachAction::MessageSent {
+            receipt_id: "01M9SENT000000000000000001".to_owned(),
+            deduped: false,
+            was_conversation_ask: true,
+        },
+    );
+    assert_eq!(state.ask_reply_state, AskReplyState::RefreshingAfterReply);
+    assert!(ack_fx.contains(&AttachEffect::RefreshThread));
+
+    // Refetch still reporting needs_you=true keeps RefreshingAfterReply intact.
+    let still_waiting = sample_thread(Some(ThreadAsk {
+        key: "ask_1".to_owned(),
+        kind: ThreadAskKind::Conversation,
+        request_kind: None,
+        text: Some("Approve deploy?".to_owned()),
+        cause_key: None,
+    }));
+    reduce(
+        &mut state,
+        AttachAction::ThreadRefreshed(Box::new(still_waiting)),
+    );
+    assert_eq!(state.ask_reply_state, AskReplyState::RefreshingAfterReply);
+
+    // Refetch reporting needs_you=false clears RefreshingAfterReply.
+    let cleared = sample_thread(None);
+    reduce(&mut state, AttachAction::ThreadRefreshed(Box::new(cleared)));
+    assert_eq!(state.ask_reply_state, AskReplyState::None);
+}
+
+#[test]
+fn motion_controller_obeys_idle_focus_reduced_motion_and_excluded_rects() {
+    let mut ctrl = MotionController::new(false);
+
+    // 0 FPS when idle.
+    assert_eq!(ctrl.next_tick(), None);
+
+    // Streaming rail capped at <= 8 fps (>= 125ms).
+    ctrl.set_streaming(true);
+    let tick = ctrl.next_tick().expect("streaming tick");
+    assert!(
+        tick >= STREAM_RAIL_INTERVAL,
+        "streaming rail must stay <= 8 fps"
+    );
+
+    // FocusLost immediately pauses all timers (0 FPS).
+    ctrl.set_focused(false);
+    assert_eq!(ctrl.next_tick(), None);
+    ctrl.set_focused(true);
+    assert!(ctrl.next_tick().is_some());
+
+    // Reduced motion always returns None even when streaming or opening modal.
+    let mut reduced = MotionController::new(true);
+    reduced.set_streaming(true);
+    reduced.trigger_modal_open();
+    assert_eq!(reduced.next_tick(), None);
+
+    // apply() MUST NOT mutate cells inside excluded_rects (Kitty Graphics U=1 safety).
+    let area = Rect::new(0, 0, 20, 10);
+    let excluded = Rect::new(4, 2, 6, 4);
+    let mut buf = Buffer::empty(area);
+    for y in 0..10 {
+        for x in 0..20 {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_char('X');
+                cell.set_style(Style::new().fg(Color::Rgb(120, 180, 240)));
+            }
+        }
+    }
+    let snapshot_excluded: Vec<_> = (excluded.y..excluded.bottom())
+        .flat_map(|y| (excluded.x..excluded.right()).map(move |x| (x, y)))
+        .map(|(x, y)| buf.cell((x, y)).unwrap().clone())
+        .collect();
+
+    ctrl.trigger_modal_open();
+    ctrl.apply(
+        Duration::from_millis(60),
+        &mut buf,
+        &MotionRegions {
+            backdrop: Some(area),
+            modal: Some(Rect::new(12, 2, 6, 4)),
+            drawer: None,
+            streaming_rail: Some(Rect::new(0, 0, 20, 10)),
+        },
+        &[excluded],
+    );
+
+    let after_excluded: Vec<_> = (excluded.y..excluded.bottom())
+        .flat_map(|y| (excluded.x..excluded.right()).map(move |x| (x, y)))
+        .map(|(x, y)| buf.cell((x, y)).unwrap().clone())
+        .collect();
+    assert_eq!(
+        snapshot_excluded, after_excluded,
+        "excluded_rects must remain completely untouched by tachyonfx effects"
+    );
+    assert_ne!(
+        buf.cell((0, 0)).unwrap().fg,
+        Color::Rgb(120, 180, 240),
+        "non-excluded cells must still receive tachyonfx effects"
+    );
+}
+
+#[test]
+fn osc8_backend_keeps_buffer_cells_pure_text_and_emits_links_post_render() {
+    let mut backend = Osc8Backend::new(TestBackend::new(40, 4), OscPolicy::enabled());
+    let link = LinkSpan::new(2, 1, 15, "https://capy.ai/thread/jam_1").expect("valid link");
+    backend.set_links(vec![link]);
+
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| {
+            frame.render_widget(
+                ratatui::widgets::Paragraph::new("  Open in capy.ai"),
+                Rect::new(0, 1, 40, 1),
+            );
+        })
+        .expect("draw");
+
+    // Buffer cells must never contain raw OSC 8 escape sequences.
+    let rendered = buffer_to_string(terminal.backend().inner().buffer());
+    assert!(!rendered.contains("\x1b]8;"));
+
+    let mut wire = Vec::new();
+    let buf_clone = terminal.backend().inner().buffer().clone();
+    terminal
+        .backend()
+        .flush_links_to(&buf_clone, &mut wire)
+        .expect("flush links");
+    let wire_str = String::from_utf8(wire).expect("utf8");
+    assert!(wire_str.contains("\x1b]8;;https://capy.ai/thread/jam_1\x1b\\"));
+    assert!(wire_str.contains("\x1b]8;;\x1b\\"));
+
+    // Disabled policy emits zero bytes.
+    let disabled = Osc8Backend::new(TestBackend::new(40, 4), OscPolicy::disabled());
+    let mut empty_wire = Vec::new();
+    disabled
+        .flush_links_to(&buf_clone, &mut empty_wire)
+        .expect("disabled flush");
+    assert_eq!(empty_wire.len(), 0);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn renders_cleanly_at_120x36_and_64x24_with_credits_streaming_rail_tools_subagents_and_asks() {
+    let mut state = AttachState::new("jam_01M9TESTTHREAD0000000001", true, true);
+    let mut user_msg = sample_message(
+        "01M9F900000000000000000001",
+        MessageSource::User,
+        "Run the test suite and inspect https://capy.ai/docs",
+        None,
+    );
+    user_msg.attachments.push(MessageAttachment {
+        file: MessageAttachmentFile {
+            file_id: "file_1".to_owned(),
+            name: "trace.log".to_owned(),
+            media_type: "text/plain".to_owned(),
+            size_bytes: 2048.0,
+            preview: None,
+            preview_bytes: None,
+            width: None,
+            height: None,
+            page_count: None,
+            source_path: None,
+            content_sha: None,
+            transcript: None,
+        },
+        title: None,
+    });
+    let tool_msg = sample_message(
+        "call_01",
+        MessageSource::Tool,
+        "14 passed in 0.4s",
+        Some("bash"),
+    );
+    let asst_msg = sample_message(
+        "01M9F900000000000000000002",
+        MessageSource::Assistant,
+        "## Summary\nAll **14** checks are green.",
+        None,
+    );
+
+    let feedback_thread = sample_thread(Some(ThreadAsk {
+        key: "ask_fb".to_owned(),
+        kind: ThreadAskKind::Feedback,
+        request_kind: None,
+        text: Some("Review feedback submission".to_owned()),
+        cause_key: None,
+    }));
+
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(feedback_thread),
+            messages: vec![user_msg, tool_msg, asst_msg],
+            subagents: vec![
+                sample_subagent("jam_sa_1", "1", "Verify parser", SubagentStatus::Working),
+                sample_subagent("jam_sa_2", "2", "Check docs", SubagentStatus::Done),
+            ],
+        },
+    );
+
+    // Feed live streaming assistant preview + active tool-call preview.
+    reduce(
+        &mut state,
+        AttachAction::StreamFrames(vec![
+            StreamFrame {
+                raw: RawSseFrame {
+                    event: "tool_call".to_owned(),
+                    id: None,
+                    data: String::new(),
+                },
+                event: StreamEvent::ToolCall(ToolCallFrame {
+                    call_id: "tc_live".to_owned(),
+                    name: "cargo test".to_owned(),
+                    text: "running workspace tests".to_owned(),
+                }),
+            },
+            StreamFrame {
+                raw: RawSseFrame {
+                    event: "assistant".to_owned(),
+                    id: None,
+                    data: String::new(),
+                },
+                event: StreamEvent::Assistant(AssistantFrame {
+                    call_id: "asst_live".to_owned(),
+                    text: "Streaming live response…".to_owned(),
+                }),
+            },
+        ]),
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(false);
+
+    // 1. Desktop Mac split (120x36).
+    let mut wide_term = Terminal::new(TestBackend::new(120, 36)).expect("wide term");
+    let mut wide_regions = widgets::FrameRegions::default();
+    wide_term
+        .draw(|frame| {
+            wide_regions = widgets::render(frame, &state, theme, &motion);
+        })
+        .expect("draw wide");
+    let wide_text = buffer_to_string(wide_term.backend().buffer());
+    assert!(
+        wide_text.contains("3.75 credits"),
+        "header must label credits, not dollars"
+    );
+    assert!(
+        !wide_text.contains("$3.75"),
+        "must never mislabel credits as dollars"
+    );
+    assert!(
+        wide_text.contains("▍"),
+        "must render streaming blockquote rail"
+    );
+    assert!(
+        wide_text.contains("✓ bash"),
+        "must render committed tool pill"
+    );
+    assert!(
+        wide_text.contains("cargo test"),
+        "must render live tool preview pill"
+    );
+    assert!(
+        wide_text.contains("trace.log"),
+        "must render attachment card"
+    );
+    assert!(
+        wide_text.contains("Subagents (2)"),
+        "must render subagents drawer"
+    );
+    assert!(
+        wide_text.contains("Feedback Gate"),
+        "must render feedback ask banner"
+    );
+    assert!(
+        wide_text.contains("[steer]"),
+        "must render composer delivery pill"
+    );
+    assert!(wide_regions.motion.streaming_rail.is_some());
+    assert!(!wide_regions.links.is_empty(), "must register OSC 8 links");
+
+    // 2. Narrow Rex iOS viewport (64x24) with Environment ask + nullable text.
+    let env_thread = sample_thread(Some(ThreadAsk {
+        key: "ask_env".to_owned(),
+        kind: ThreadAskKind::Environment,
+        request_kind: None,
+        text: None,
+        cause_key: None,
+    }));
+    reduce(
+        &mut state,
+        AttachAction::ThreadRefreshed(Box::new(env_thread)),
+    );
+
+    let mut narrow_term = Terminal::new(TestBackend::new(64, 24)).expect("narrow term");
+    narrow_term
+        .draw(|frame| {
+            let _ = widgets::render(frame, &state, theme, &motion);
+        })
+        .expect("draw narrow");
+    let narrow_text = buffer_to_string(narrow_term.backend().buffer());
+    assert!(narrow_text.contains("3.75 credits"));
+    assert!(narrow_text.contains("Env Gate"));
+    assert!(narrow_text.contains("Subagents (2)"));
+    assert!(narrow_text.contains("▍"));
+
+    // 3. Modals render cleanly without panics at narrow size too.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('?'), KeyModifiers::NONE)),
+    );
+    narrow_term
+        .draw(|frame| {
+            let _ = widgets::render(frame, &state, theme, &motion);
+        })
+        .expect("draw help modal");
+}
+
+#[test]
+fn subagent_focus_enforces_single_subagent_stream_budget_and_heartbeats_skip_dirty() {
+    let mut state = AttachState::new("jam_budget", true, true);
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: Vec::new(),
+            subagents: vec![
+                sample_subagent("jam_sa_1", "1", "Worker 1", SubagentStatus::Working),
+                sample_subagent("jam_sa_2", "2", "Worker 2", SubagentStatus::Working),
+            ],
+        },
+    );
+
+    // Move to subagent 1 and select -> opens only jam_sa_1 stream.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('j'), KeyModifiers::NONE)),
+    );
+    let fx1 = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(
+        fx1,
+        vec![AttachEffect::FocusSubagentStream(Some(
+            "jam_sa_1".to_owned()
+        ))]
+    );
+    assert_eq!(state.focused_subagent_id.as_deref(), Some("jam_sa_1"));
+
+    // Pressing Esc from Transcript returns to root thread and cancels subagent stream.
+    let fx_back = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    assert_eq!(fx_back, vec![AttachEffect::FocusSubagentStream(None)]);
+    assert_eq!(state.focused_subagent_id, None);
+
+    // Pure Heartbeat frames must never mark state dirty.
+    state.dirty = false;
+    reduce(
+        &mut state,
+        AttachAction::StreamFrames(vec![StreamFrame {
+            raw: RawSseFrame {
+                event: "heartbeat".to_owned(),
+                id: None,
+                data: String::new(),
+            },
+            event: StreamEvent::Heartbeat,
+        }]),
+    );
+    assert!(!state.dirty, "heartbeat frames must not trigger redraws");
+}
+
+#[test]
+fn non_tty_attach_exits_with_usage_code_2_without_hanging() {
+    let bin = env!("CARGO_BIN_EXE_capy");
+    let output = Command::new(bin)
+        .args(["attach", "jam_test"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .expect("spawn capy attach");
+
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "non-TTY capy attach must exit 2; stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("TTY") || stderr.contains("interactive terminal"));
+}
