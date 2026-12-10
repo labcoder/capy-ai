@@ -1,5 +1,6 @@
 //! Responsive widget layout and composition for `capy attach`.
 
+pub mod code_block;
 pub(crate) mod composer;
 pub(crate) mod header;
 pub(crate) mod modal;
@@ -18,7 +19,7 @@ use crate::tui::motion::{MotionController, MotionRegions};
 use crate::tui::state::AttachState;
 use crate::tui::theme::Theme;
 
-/// Viewport width below which the subagents drawer stacks vertically (e.g. Rex iOS).
+/// Viewport width below which drawers stack vertically (e.g. Rex iOS).
 pub const NARROW_BREAKPOINT: u16 = 80;
 
 /// Metadata produced by one render pass for motion effects, OSC 8 links, and scroll clamping.
@@ -30,6 +31,32 @@ pub struct FrameRegions {
     pub image_requests: Vec<ImageLoadRequest>,
     pub viewport_height: u16,
     pub max_scroll: u16,
+}
+
+/// Draws a single subtle horizontal hairline (`─`) across `area`.
+pub(crate) fn render_h_hairline(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let rule = "─".repeat(usize::from(area.width));
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(rule, theme.hairline()))),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+}
+
+/// Draws a single subtle vertical hairline (`│`) down `area`.
+pub(crate) fn render_v_hairline(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let lines: Vec<Line<'static>> = (0..area.height)
+        .map(|_| Line::from(Span::styled("│", theme.hairline())))
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines),
+        Rect::new(area.x, area.y, 1, area.height),
+    );
 }
 
 /// Renders the entire `capy attach` frame into `frame`.
@@ -52,23 +79,41 @@ pub fn render(
         .saturating_add(2)
         .clamp(3, max_composer.min(6));
     let composer_total = composer_box_height.saturating_add(chip_height);
+    let header_h = if area.height >= 10 { 2 } else { 1 };
 
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),
+            Constraint::Length(header_h),
             Constraint::Min(3),
             Constraint::Length(composer_total),
             Constraint::Length(1),
         ])
         .split(area);
 
-    header::render(frame, root[0], state, theme);
+    header::render(
+        frame,
+        Rect::new(root[0].x, root[0].y, root[0].width, 1),
+        state,
+        theme,
+    );
+    if header_h == 2 {
+        render_h_hairline(
+            frame,
+            Rect::new(root[0].x, root[0].y + 1, root[0].width, 1),
+            theme,
+        );
+    }
 
     let occluding_modal = state.modal.as_ref().map(|m| modal::modal_rect(area, m));
 
-    let (transcript_area, drawer_area) = split_main_area(root[1], state);
-    if let Some(drawer) = drawer_area {
+    let (transcript_area, drawer_split) = split_main_area(root[1], state);
+    if let Some((divider, drawer, vertical_divider)) = drawer_split {
+        if vertical_divider {
+            render_v_hairline(frame, divider, theme);
+        } else {
+            render_h_hairline(frame, divider, theme);
+        }
         subagents::render(frame, drawer, state, theme);
         regions.motion.drawer = Some(drawer);
     }
@@ -101,7 +146,7 @@ pub fn render(
     regions
 }
 
-fn split_main_area(main: Rect, state: &AttachState) -> (Rect, Option<Rect>) {
+fn split_main_area(main: Rect, state: &AttachState) -> (Rect, Option<(Rect, Rect, bool)>) {
     if !state.subagents_open {
         return (main, None);
     }
@@ -110,21 +155,29 @@ fn split_main_area(main: Rect, state: &AttachState) -> (Rect, Option<Rect>) {
         let drawer_w = (main.width / 3).clamp(24, 34);
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(30), Constraint::Length(drawer_w)])
+            .constraints([
+                Constraint::Min(30),
+                Constraint::Length(1),
+                Constraint::Length(drawer_w),
+            ])
             .split(main);
-        (cols[0], Some(cols[1]))
+        (cols[0], Some((cols[1], cols[2], true)))
     } else {
         let rows_needed = u16::try_from(state.subagents.len())
             .unwrap_or(0)
-            .saturating_add(3);
+            .saturating_add(2);
         let drawer_h = rows_needed
-            .clamp(4, 7)
-            .min(main.height.saturating_sub(4).max(3));
+            .clamp(3, 6)
+            .min(main.height.saturating_sub(5).max(2));
         let rows = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(drawer_h), Constraint::Min(3)])
+            .constraints([
+                Constraint::Length(drawer_h),
+                Constraint::Length(1),
+                Constraint::Min(3),
+            ])
             .split(main);
-        (rows[1], Some(rows[0]))
+        (rows[2], Some((rows[1], rows[0], false)))
     }
 }
 
@@ -143,18 +196,16 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &AttachState, theme: 
 
     let hint = if area.width < NARROW_BREAKPOINT {
         match state.focus {
-            Focus::Composer => " Enter send · S-Enter nl · Alt+D mode · Esc nav",
+            Focus::Composer => " ^J newline · \\+Enter · ^C quit · ? help",
             Focus::Transcript => " i compose · j/k scroll · s subagents · ? help · q quit",
             Focus::Subagents => " j/k move · Enter view · s close · Esc back",
             Focus::Modal => " ↑/↓ pick · Enter ok · Esc close",
         }
     } else {
         match state.focus {
-            Focus::Composer => {
-                " Enter send · Shift+Enter/Alt+Enter newline · Alt+D delivery · Alt+M model · Alt+X mouse · Esc nav"
-            }
+            Focus::Composer => " Enter send · ^J newline · \\+Enter · ^C quit · ? help · Esc nav",
             Focus::Transcript => {
-                " i/Tab compose · j/k scroll · G follow · s subagents · t tools · o open · Ctrl+P palette · ? help · q quit"
+                " i/Tab compose · j/k scroll · G follow · s subagents · t tools · o open · ^P palette · ? help · q quit"
             }
             Focus::Subagents => {
                 " j/k select · Enter focus stream · s toggle drawer · i compose · Esc transcript"

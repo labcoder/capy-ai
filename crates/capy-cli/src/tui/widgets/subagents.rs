@@ -1,10 +1,11 @@
-//! Collapsible subagent drawer listing root thread + child subagents.
+//! Borderless collapsible subagent drawer listing root thread + child subagents.
 
 use capy_api::models::ThreadStatus;
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 
 use crate::term::sanitize::sanitize_single_line;
 use crate::tui::keymap::Focus;
@@ -22,17 +23,36 @@ pub(crate) fn render_with_focus(
     theme: Theme,
     focused: bool,
 ) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border(focused))
-        .title(Span::styled(
-            format!(" Subagents ({}) ", state.subagents.len()),
-            theme.border(focused),
-        ));
+    if area.width < 4 || area.height < 2 {
+        return;
+    }
 
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+    let pad_x = u16::from(area.width >= 16);
+    let padded = Rect::new(
+        area.x.saturating_add(pad_x),
+        area.y,
+        area.width.saturating_sub(pad_x.saturating_mul(2)),
+        area.height,
+    );
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(1)])
+        .split(padded);
+
+    let title_style = if focused {
+        theme.accent_style().add_modifier(Modifier::BOLD)
+    } else {
+        theme.subtle_text().add_modifier(Modifier::BOLD)
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            format!("Subagents ({})", state.subagents.len()),
+            title_style,
+        ))),
+        chunks[0],
+    );
+
+    let inner = chunks[1];
     if inner.width == 0 || inner.height == 0 {
         return;
     }

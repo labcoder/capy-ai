@@ -21,7 +21,10 @@ use crate::tui::mission::tree::render_tree;
 use crate::tui::motion::{MotionController, MotionRegions};
 use crate::tui::state::AttachState;
 use crate::tui::theme::Theme;
-use crate::tui::widgets::{NARROW_BREAKPOINT, composer, header, subagents, transcript};
+use crate::tui::widgets::{
+    NARROW_BREAKPOINT, composer, header, render_h_hairline, render_v_hairline, subagents,
+    transcript,
+};
 
 /// Layout metadata produced by one Mission Control render pass.
 #[derive(Debug, Default)]
@@ -51,10 +54,11 @@ pub fn render(
         return regions;
     }
 
+    let top_h = if area.height >= 10 { 2 } else { 1 };
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),
+            Constraint::Length(top_h),
             Constraint::Min(4),
             Constraint::Length(1),
         ])
@@ -62,7 +66,20 @@ pub fn render(
 
     let occluding_modal = state.modal.as_ref().map(|m| modal_rect(area, m));
     let inbox_items = state.inbox_items();
-    render_top_bar(frame, root[0], state, inbox_items.len(), theme);
+    render_top_bar(
+        frame,
+        Rect::new(root[0].x, root[0].y, root[0].width, 1),
+        state,
+        inbox_items.len(),
+        theme,
+    );
+    if top_h == 2 {
+        render_h_hairline(
+            frame,
+            Rect::new(root[0].x, root[0].y + 1, root[0].width, 1),
+            theme,
+        );
+    }
 
     match state.view {
         MissionView::Captains => {
@@ -223,6 +240,7 @@ fn render_captains_view(
                     &state.tree,
                     state.active_thread_id.as_deref(),
                     state.focus == MissionFocus::Sidebar,
+                    state.density,
                     theme,
                 );
             }
@@ -242,11 +260,15 @@ fn render_captains_view(
         return;
     }
 
-    // Wide (>= 80 cols): left rail + right chat pane (with optional Digest drawer).
-    let rail_w = (area.width * 30 / 100).clamp(26, 38);
+    // Wide (>= 80 cols): borderless left rail + single hairline + right chat pane.
+    let rail_w = (area.width * 28 / 100).clamp(26, 36);
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(rail_w), Constraint::Min(40)])
+        .constraints([
+            Constraint::Length(rail_w),
+            Constraint::Length(1),
+            Constraint::Min(40),
+        ])
         .split(area);
 
     render_tree(
@@ -255,26 +277,39 @@ fn render_captains_view(
         &state.tree,
         state.active_thread_id.as_deref(),
         state.focus == MissionFocus::Sidebar,
+        state.density,
         theme,
     );
+    render_v_hairline(frame, cols[1], theme);
 
+    let main_pane = cols[2];
     if state.digest.open {
-        let (chat_area, digest_area) = if cols[1].width >= 76 {
-            let dig_w = (cols[1].width * 38 / 100).clamp(28, 44);
+        let (chat_area, digest_area) = if main_pane.width >= 76 {
+            let dig_w = (main_pane.width * 38 / 100).clamp(28, 44);
             let split = Layout::default()
                 .direction(Direction::Horizontal)
-                .constraints([Constraint::Min(36), Constraint::Length(dig_w)])
-                .split(cols[1]);
-            (split[0], split[1])
+                .constraints([
+                    Constraint::Min(36),
+                    Constraint::Length(1),
+                    Constraint::Length(dig_w),
+                ])
+                .split(main_pane);
+            render_v_hairline(frame, split[1], theme);
+            (split[0], split[2])
         } else {
-            let dig_h = (cols[1].height * 40 / 100)
+            let dig_h = (main_pane.height * 40 / 100)
                 .clamp(5, 12)
-                .min(cols[1].height.saturating_sub(6).max(3));
+                .min(main_pane.height.saturating_sub(7).max(3));
             let split = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([Constraint::Length(dig_h), Constraint::Min(5)])
-                .split(cols[1]);
-            (split[1], split[0])
+                .constraints([
+                    Constraint::Length(dig_h),
+                    Constraint::Length(1),
+                    Constraint::Min(5),
+                ])
+                .split(main_pane);
+            render_h_hairline(frame, split[1], theme);
+            (split[2], split[0])
         };
         let out = render_digest(
             frame,
@@ -300,7 +335,7 @@ fn render_captains_view(
     } else {
         render_chat_pane(
             frame,
-            cols[1],
+            main_pane,
             state,
             theme,
             motion,
@@ -324,13 +359,14 @@ fn render_chat_pane(
 ) {
     let focus = state.focus;
     let Some(chat) = state.chat.as_mut() else {
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(theme.border(false))
-            .title(Span::styled(" Live Chat ", theme.dim()));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
+        let pad_x = u16::from(area.width >= 20) * 2;
+        let pad_y = u16::from(area.height >= 6);
+        let inner = Rect::new(
+            area.x.saturating_add(pad_x),
+            area.y.saturating_add(pad_y),
+            area.width.saturating_sub(pad_x.saturating_mul(2)),
+            area.height.saturating_sub(pad_y),
+        );
         if inner.width > 0 && inner.height > 0 {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -356,20 +392,38 @@ fn render_chat_pane(
         .saturating_add(2)
         .clamp(3, max_composer.min(6));
     let composer_total = composer_box_height.saturating_add(chip_height);
+    let chat_header_h = if area.height >= 12 { 2 } else { 1 };
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(1),
+            Constraint::Length(chat_header_h),
             Constraint::Min(3),
             Constraint::Length(composer_total),
         ])
         .split(area);
 
-    header::render(frame, rows[0], chat, theme);
+    header::render(
+        frame,
+        Rect::new(rows[0].x, rows[0].y, rows[0].width, 1),
+        chat,
+        theme,
+    );
+    if chat_header_h == 2 {
+        render_h_hairline(
+            frame,
+            Rect::new(rows[0].x, rows[0].y + 1, rows[0].width, 1),
+            theme,
+        );
+    }
 
-    let (tx_area, sa_area) = split_subagents_area(rows[1], chat);
-    if let Some(drawer) = sa_area {
+    let (tx_area, sa_split) = split_subagents_area(rows[1], chat);
+    if let Some((divider, drawer, vertical_divider)) = sa_split {
+        if vertical_divider {
+            render_v_hairline(frame, divider, theme);
+        } else {
+            render_h_hairline(frame, divider, theme);
+        }
         subagents::render_with_focus(frame, drawer, chat, theme, focus == MissionFocus::Subagents);
         regions.motion.drawer = Some(drawer);
     }
@@ -401,7 +455,7 @@ fn render_chat_pane(
     );
 }
 
-fn split_subagents_area(main: Rect, chat: &AttachState) -> (Rect, Option<Rect>) {
+fn split_subagents_area(main: Rect, chat: &AttachState) -> (Rect, Option<(Rect, Rect, bool)>) {
     if !chat.subagents_open {
         return (main, None);
     }
@@ -409,21 +463,29 @@ fn split_subagents_area(main: Rect, chat: &AttachState) -> (Rect, Option<Rect>) 
         let drawer_w = (main.width / 3).clamp(22, 32);
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(28), Constraint::Length(drawer_w)])
+            .constraints([
+                Constraint::Min(28),
+                Constraint::Length(1),
+                Constraint::Length(drawer_w),
+            ])
             .split(main);
-        (cols[0], Some(cols[1]))
+        (cols[0], Some((cols[1], cols[2], true)))
     } else {
         let rows_needed = u16::try_from(chat.subagents.len())
             .unwrap_or(0)
-            .saturating_add(3);
+            .saturating_add(2);
         let drawer_h = rows_needed
             .clamp(3, 6)
-            .min(main.height.saturating_sub(4).max(3));
+            .min(main.height.saturating_sub(5).max(2));
         let rows = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(drawer_h), Constraint::Min(3)])
+            .constraints([
+                Constraint::Length(drawer_h),
+                Constraint::Length(1),
+                Constraint::Min(3),
+            ])
             .split(main);
-        (rows[1], Some(rows[0]))
+        (rows[2], Some((rows[1], rows[0], false)))
     }
 }
 
@@ -439,9 +501,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &MissionState, theme:
 
     let narrow = area.width < NARROW_BREAKPOINT;
     let hint = match (state.view, state.focus, narrow) {
-        (_, MissionFocus::Composer, true) => " Enter send · S-Enter nl · Alt+D mode · Esc nav",
+        (_, MissionFocus::Composer, true) => " ^J newline · \\+Enter · ^C quit · ? help",
         (_, MissionFocus::Composer, false) => {
-            " Enter send · Shift+Enter/Alt+Enter nl · Alt+D delivery · Alt+M model · Alt+X mouse · Esc nav"
+            " Enter send · ^J newline · \\+Enter · ^C quit · ? help · Esc nav"
         }
         (_, MissionFocus::Modal, _) => " ↑/↓ pick · Enter ok · Esc close",
         (_, MissionFocus::Digest, _) => " j/k scroll · d/Esc close digest · r refresh · q quit",
@@ -481,9 +543,9 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &MissionState, theme:
 
 fn modal_rect(area: Rect, modal: &MissionModal) -> Rect {
     let (target_w, target_h) = match modal {
-        MissionModal::CommandPalette { .. } => (64, 18),
+        MissionModal::CommandPalette { .. } => (64, 19),
         MissionModal::ModelPicker { .. } => (56, 13),
-        MissionModal::Help => (66, 20),
+        MissionModal::Help => (66, 21),
     };
     let width = target_w
         .min(area.width.saturating_sub(4))
@@ -666,7 +728,7 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
         ("  q / Ctrl+C", "Exit cleanly (clears OSC 7501 & 7577)"),
         ("Composer (Chat & Inbox Inline Reply)", ""),
         ("  i / Tab", "Focus composer (Enter sends / confirms chip)"),
-        ("  Shift+Enter / Alt+Enter / Ctrl+J", "Insert newline"),
+        ("  Ctrl+J / \\ + Enter / Shift+Enter", "Insert newline"),
         (
             "  Alt+D / F2  ·  Alt+M / F3",
             "Cycle delivery · Model picker",
