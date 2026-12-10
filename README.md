@@ -6,12 +6,13 @@ An unofficial CLI and terminal UI for [Capy AI](https://capy.ai), written in Rus
 and crews, read and send thread messages, stream live agent output, and — with
 `capy attach` — sit in a single thread as a live pane next to your editor.
 
-> **Status: v1 CLI and `capy attach` live TUI implemented; Rex installer in progress.**
+> **Status: v1 CLI, `capy attach`, and `capy rex` installer implemented.**
 > The `capy-api` HTTP/SSE client, terminal protocol layer, core CLI commands
 > (`auth`, `config`, `doctor`, `projects`, `captains`, `threads`,
-> `send`, `messages`, `tail`, `subagents`, `attachments`), and the
-> `capy attach` live TUI pane are implemented. `capy tui` (v2 Mission Control)
-> and `capy rex` remain planned.
+> `send`, `messages`, `tail`, `subagents`, `attachments`), the
+> `capy attach` live TUI pane, and `capy rex install|uninstall|status`
+> (offline-verified; live Rex Mac/iOS check pending) are implemented.
+> `capy tui` (v2 Mission Control) remains planned.
 
 Not affiliated with Capy. Built because a terminal is a good place to work.
 
@@ -69,6 +70,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 - [User guide](docs/user/README.md) — how `capy` works and what each command does.
 - [CLI reference](docs/user/cli.md) — auth, config, commands, piping/JSON/TSV, and exit codes.
 - [Live TUI guide](docs/user/tui.md) — using `capy attach`, focus-modal keybindings, delivery modes, and safe paste attachments.
+- [Rex integration guide](docs/user/rex.md) — `capy rex install|uninstall|status`, floating HUD, Command Palette actions, resume rules, and `rex terminfo setup`.
 - [Architecture](docs/dev/architecture.md) — crate boundaries, data flow, and
   the decisions behind them.
 - [TUI architecture](docs/dev/tui-architecture.md) — TEA loop, 1+1 SSE budget, `tachyonfx` motion, and `Osc8Backend`.
