@@ -188,6 +188,12 @@ fn osc7501_encoding_hierarchy_bounds_cap_diff_and_privacy() {
     assert!(disabled.clear_all().is_none());
 }
 
+const SAMPLE_OSC7577_CWD: &str = if cfg!(windows) {
+    r"C:\workspace\capy-ai"
+} else {
+    "/workspace/capy-ai"
+};
+
 #[test]
 fn osc7577_plain_sha256_mac_argv_encoding_empty_token_and_clear() {
     let token = "tok_live_9f8e7d6c";
@@ -196,7 +202,7 @@ fn osc7577_plain_sha256_mac_argv_encoding_empty_token_and_clear() {
         4242,
         1_795_543_200,
         &cmd,
-        Some("/workspace/capy-ai"),
+        Some(SAMPLE_OSC7577_CWD),
         token,
         OscPolicy::enabled(),
     )
@@ -210,7 +216,7 @@ fn osc7577_plain_sha256_mac_argv_encoding_empty_token_and_clear() {
         STANDARD.encode("--subagents"),
     ]
     .join(",");
-    let expected_cwd = STANDARD.encode("/workspace/capy-ai");
+    let expected_cwd = STANDARD.encode(SAMPLE_OSC7577_CWD);
     let expected_body = format!("pid=4242:time=1795543200:argv={expected_argv}:cwd={expected_cwd}");
     let expected_mac = sha256_hex(&format!("{expected_body}:{token}"));
 
