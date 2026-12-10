@@ -1,6 +1,6 @@
 //! CLI entrypoint for `capy tui` Mission Control.
 
-use crate::cli::{ImageModeArg, TuiViewArg};
+use crate::cli::{ImageModeArg, ThemePresetArg, TuiViewArg};
 use crate::exit::{CliError, ExitCode};
 use crate::output::OutputConfig;
 use crate::tui::images::ImageMode;
@@ -17,6 +17,8 @@ pub struct TuiCmdParams {
     pub no_mouse: bool,
     pub images: Option<ImageModeArg>,
     pub compact: bool,
+    pub theme: Option<ThemePresetArg>,
+    pub no_splash: bool,
 }
 
 /// Runs `capy tui` Mission Control.
@@ -36,6 +38,8 @@ pub async fn run(params: TuiCmdParams, out: OutputConfig) -> Result<ExitCode, Cl
             no_mouse: params.no_mouse,
             images: ImageMode::resolve(params.images.map(ImageModeArg::to_tui)),
             compact: params.compact,
+            theme: params.theme.map(ThemePresetArg::to_config),
+            no_splash: params.no_splash,
         },
         out,
     )
