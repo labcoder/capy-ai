@@ -500,10 +500,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
         return Err(err);
     }
 
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(CliError::Io(err));
-    }
+    crate::config::replace_file_atomically(&tmp_path, path).map_err(CliError::Io)?;
 
     Ok(())
 }

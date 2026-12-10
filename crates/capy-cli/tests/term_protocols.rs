@@ -419,6 +419,33 @@ fn terminal_caps_respects_non_tty_no_color_and_no_osc() {
     });
     assert_eq!(dumb_caps.color, ColorSupport::None);
 
+    // Windows Terminal (WT_SESSION), ConEmuANSI=ON, and TERM_PROGRAM=vscode/wezterm/ghostty
+    // resolve to TrueColor even without COLORTERM=truecolor or TERM=xterm-256color.
+    for (var, val) in [
+        ("WT_SESSION", "1234-5678"),
+        ("ConEmuANSI", "ON"),
+        ("TERM_PROGRAM", "vscode"),
+        ("TERM_PROGRAM", "WezTerm"),
+        ("TERM_PROGRAM", "ghostty"),
+    ] {
+        let caps = TerminalCaps::detect_from_env(true, OscPolicy::enabled(), |k| {
+            (k == var).then(|| val.to_owned())
+        });
+        assert_eq!(
+            caps.color,
+            ColorSupport::TrueColor,
+            "expected TrueColor for {var}={val}"
+        );
+    }
+
+    // NO_COLOR / CLICOLOR=0 still override WT_SESSION
+    let wt_no_color = TerminalCaps::detect_from_env(true, OscPolicy::enabled(), |k| match k {
+        "WT_SESSION" => Some("1234-5678".to_owned()),
+        "NO_COLOR" => Some("1".to_owned()),
+        _ => None,
+    });
+    assert_eq!(wt_no_color.color, ColorSupport::None);
+
     // --no-osc disables all OSC capabilities
     let no_osc = TerminalCaps::detect_from_env(true, OscPolicy::disabled(), lookup);
     assert!(!no_osc.osc7501);

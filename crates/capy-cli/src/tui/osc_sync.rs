@@ -145,34 +145,78 @@ pub(crate) fn sync_osc7501(state: &AttachState, tracker: &mut StatusTracker) {
     }
 }
 
+/// Resolves the Linux/WSL URL launcher program and arguments without shell parsing.
+///
+/// Under WSL (`WSL_DISTRO_NAME` or `WSL_INTEROP`), prefers `wslview`, then
+/// `rundll32.exe url.dll,FileProtocolHandler <url>` over WSL interop, and falls
+/// back to `xdg-open`.
+pub fn select_linux_url_launcher<FEnv, FHasBin>(
+    valid_url: &str,
+    mut env_lookup: FEnv,
+    mut has_executable: FHasBin,
+) -> (&'static str, Vec<String>)
+where
+    FEnv: FnMut(&str) -> Option<String>,
+    FHasBin: FnMut(&str) -> bool,
+{
+    let is_wsl = env_lookup("WSL_DISTRO_NAME").is_some_and(|v| !v.trim().is_empty())
+        || env_lookup("WSL_INTEROP").is_some_and(|v| !v.trim().is_empty());
+
+    if is_wsl {
+        if has_executable("wslview") {
+            return ("wslview", vec![valid_url.to_owned()]);
+        }
+        if has_executable("rundll32.exe") {
+            return (
+                "rundll32.exe",
+                vec![
+                    "url.dll,FileProtocolHandler".to_owned(),
+                    valid_url.to_owned(),
+                ],
+            );
+        }
+    }
+
+    ("xdg-open", vec![valid_url.to_owned()])
+}
+
+/// Resolves the OS-appropriate external URL launcher without invoking a shell.
+pub fn select_url_launcher(valid_url: &str) -> (&'static str, Vec<String>) {
+    #[cfg(target_os = "macos")]
+    {
+        ("open", vec![valid_url.to_owned()])
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        (
+            "rundll32.exe",
+            vec![
+                "url.dll,FileProtocolHandler".to_owned(),
+                valid_url.to_owned(),
+            ],
+        )
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    {
+        select_linux_url_launcher(
+            valid_url,
+            |key| std::env::var(key).ok(),
+            |bin| crate::cmd::doctor::find_executable_in_path(bin).is_some(),
+        )
+    }
+}
+
 /// Validates and opens an `http://` / `https://` URL with stdio detached from the TUI.
 pub(crate) fn open_external_url(url: &str) {
     let Ok(valid) = validate_http_url(url) else {
         return;
     };
 
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = Command::new("open");
-        c.arg(valid);
-        c
-    };
-
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", "", valid]);
-        c
-    };
-
-    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
-    let mut cmd = {
-        let mut c = Command::new("xdg-open");
-        c.arg(valid);
-        c
-    };
-
-    let _ = cmd
+    let (program, args) = select_url_launcher(valid);
+    let _ = Command::new(program)
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -264,5 +308,47 @@ fn sanitize_id_token(raw: &str) -> String {
         "child".to_owned()
     } else {
         cleaned
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wsl_url_launcher_prefers_wslview_then_rundll32_then_xdg_open() {
+        let url = "https://capy.ai/threads/jam_1?tab=runs&view=full";
+
+        // WSL with wslview available
+        let (prog, args) = select_linux_url_launcher(
+            url,
+            |k| (k == "WSL_DISTRO_NAME").then(|| "Ubuntu".to_owned()),
+            |bin| bin == "wslview" || bin == "rundll32.exe",
+        );
+        assert_eq!(prog, "wslview");
+        assert_eq!(args, vec![url]);
+
+        // WSL without wslview falls back to rundll32.exe (no cmd.exe shell parsing of `&`)
+        let (prog, args) = select_linux_url_launcher(
+            url,
+            |k| (k == "WSL_INTEROP").then(|| "/run/WSL/123_interop".to_owned()),
+            |bin| bin == "rundll32.exe",
+        );
+        assert_eq!(prog, "rundll32.exe");
+        assert_eq!(args, vec!["url.dll,FileProtocolHandler", url]);
+
+        // WSL with neither wslview nor rundll32.exe falls back to xdg-open
+        let (prog, args) = select_linux_url_launcher(
+            url,
+            |k| (k == "WSL_DISTRO_NAME").then(|| "Ubuntu".to_owned()),
+            |_| false,
+        );
+        assert_eq!(prog, "xdg-open");
+        assert_eq!(args, vec![url]);
+
+        // Non-WSL Linux always picks xdg-open even if interop binaries exist
+        let (prog, args) = select_linux_url_launcher(url, |_| None, |_| true);
+        assert_eq!(prog, "xdg-open");
+        assert_eq!(args, vec![url]);
     }
 }
