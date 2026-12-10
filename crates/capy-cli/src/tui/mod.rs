@@ -1,6 +1,7 @@
-//! Single-thread live TUI pane (`capy attach <THREAD_ID>`).
+//! Interactive terminal UI panes (`capy attach` and `capy tui` Mission Control).
 
 pub mod keymap;
+pub mod mission;
 pub mod modal;
 pub mod motion;
 pub mod osc_backend;
@@ -12,6 +13,7 @@ pub mod stream_worker;
 pub mod theme;
 pub mod widgets;
 
+pub use mission::{MissionParams, MissionView, run_mission};
 pub use runner::run_attach;
 
 /// Parameters passed from the `capy attach` CLI subcommand.

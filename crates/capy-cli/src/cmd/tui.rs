@@ -1,0 +1,37 @@
+//! CLI entrypoint for `capy tui` Mission Control.
+
+use crate::cli::TuiViewArg;
+use crate::exit::{CliError, ExitCode};
+use crate::output::OutputConfig;
+use crate::tui::{MissionParams, MissionView, run_mission};
+
+/// Parsed arguments for `capy tui`.
+#[allow(clippy::struct_excessive_bools)]
+pub struct TuiCmdParams {
+    pub project: Option<String>,
+    pub captain: Option<String>,
+    pub thread: Option<String>,
+    pub view: TuiViewArg,
+    pub reduced_motion: bool,
+    pub no_mouse: bool,
+}
+
+/// Runs `capy tui` Mission Control.
+pub async fn run(params: TuiCmdParams, out: OutputConfig) -> Result<ExitCode, CliError> {
+    let view = match params.view {
+        TuiViewArg::Captains => MissionView::Captains,
+        TuiViewArg::Inbox => MissionView::Inbox,
+    };
+    run_mission(
+        MissionParams {
+            project: params.project,
+            captain: params.captain,
+            thread: params.thread,
+            view,
+            reduced_motion: params.reduced_motion,
+            no_mouse: params.no_mouse,
+        },
+        out,
+    )
+    .await
+}
