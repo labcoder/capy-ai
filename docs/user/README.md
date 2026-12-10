@@ -3,10 +3,11 @@
 `capy` is an unofficial command-line client for Capy AI. It runs wherever your
 terminal runs and talks to the Capy public API (`https://api.capy.ai/api/v1`).
 
-> **Status: v1 CLI and `capy attach` live TUI implemented.** Auth,
+> **Status: v1 CLI, `capy attach`, and `capy rex` installer implemented.** Auth,
 > configuration, diagnostics, projects, captains/crew, threads, messaging,
-> attachments, subagents, live SSE tailing, and `capy attach` are implemented.
-> `capy tui` (v2) and `capy rex` remain *planned*.
+> attachments, subagents, live SSE tailing, `capy attach`, and `capy rex`
+> (offline-verified; live Rex Mac/iOS check pending) are implemented.
+> `capy tui` (v2) remains *planned*.
 
 ## How it works
 
@@ -22,7 +23,7 @@ Plus an optional integration:
 
 | Integration | What it is |
 | --- | --- |
-| **`capy rex`** *(planned)* | One-command install of terminal hooks into Rex ([superlogical.com/rex](https://www.superlogical.com/rex)), a native terminal multiplexer. |
+| **`capy rex`** | One-command install of Lua actions, HUD shortcut, and safe resume rules into Rex ([superlogical.com/rex](https://www.superlogical.com/rex)). |
 
 Piped output is plain and stable (TSV or JSON) so `capy` composes with `jq`,
 `fzf`, and scripts. `--json` emits one JSON document; `--quiet` emits canonical
@@ -84,15 +85,17 @@ capy tui [--view captains|inbox|issues|projects]
 
 A full-screen view of your captains, their crews, and the asks that need you.
 
-### `capy rex` — terminal integration *(planned)*
+### `capy rex` — terminal integration
 
 ```sh
-capy rex install         # managed Lua config + resume rule for Rex
+capy rex install         # managed capy.lua + init.lua setup block for Rex
 capy rex uninstall
 capy rex status
 ```
 
-Optional. `capy` works in any terminal without it.
+Optional (`capy` works in any terminal without it); live Rex Mac/iOS
+verification is pending. See the [Rex integration guide](rex.md) for shortcuts,
+`setup()` options, remote Rex Server `--print`, and `rex terminfo setup`.
 
 ## Getting help
 
