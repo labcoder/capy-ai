@@ -211,6 +211,12 @@ pub enum Command {
         command: ReviewsCommand,
     },
 
+    /// List available models, billing routes, and reasoning modes.
+    Models {
+        #[command(subcommand)]
+        command: ModelsCommand,
+    },
+
     /// Inspect organization usage reports, time series, and credit balance.
     Usage {
         #[command(subcommand)]
@@ -686,6 +692,16 @@ pub enum ReviewsCommand {
         /// Optional reason for the status change.
         #[arg(long)]
         reason: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ModelsCommand {
+    /// List models available to your API key (GET /models).
+    Ls {
+        /// Filter models case-insensitively across ID, name, and billing.
+        #[arg(long)]
+        search: Option<String>,
     },
 }
 
