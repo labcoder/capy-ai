@@ -4,10 +4,11 @@
 network client knows nothing about terminals, and the binary owns every byte it
 prints.
 
-> **Status: `capy-api` REST client landed.** `capy-api` implements auth redaction,
+> **Status: `capy-api` REST + SSE client landed.** `capy-api` implements auth redaction,
 > typed `_tag` errors, `reqwest` (`rustls` + `ring`) transport with bounded retries,
-> pagination, lenient OpenAPI models, and REST endpoints. SSE streaming (`stream.rs`)
-> and `capy-cli` subcommands / TUI remain planned.
+> pagination, lenient OpenAPI models, REST endpoints, and SSE streaming (`stream/`)
+> with `Last-Event-ID` resume and deterministic transcript reduction. `capy-cli`
+> subcommands and the TUI remain planned.
 
 ## Crates
 
@@ -57,7 +58,12 @@ crates/capy-api/src/
   pagination.rs   Page<T>, query params, and collect_all helper
   models/         lenient serde models (common, project, captain, thread, message, file, subagent, usage)
   endpoints/      resource methods (projects, captains, threads, messages, files, subagents, usage)
-  stream.rs       [planned] SSE framing, Last-Event-ID resume, turn reduction
+  stream/
+    mod.rs        public SSE exports
+    parser.rs     incremental bounded byte-chunk SseParser (CRLF/LF, UTF-8, retry, id)
+    events.rs     RawSseFrame (NDJSON) and forward-compatible StreamEvent enum
+    reducer.rs    pure synchronous TranscriptReducer (callId settlement, dedup, subagents)
+    connection.rs EventStream (Last-Event-ID resume, 429/503 backoff) and wait_for_run_completion
 
 crates/capy-cli/src/
   main.rs         entry point
@@ -99,6 +105,39 @@ terminals lose nothing but the installer.
 **Lenient parsing.** Capy's API evolves; response models tolerate unknown fields
 and unknown enum variants instead of failing, and every enum carries an
 `Unknown` fallback. A new server value must never break a working CLI.
+
+## SSE resume and transcript reduction
+
+`EventStream` reads raw chunks via `reqwest::Response::chunk()` (sharing the
+client's 45s read timeout and zero total request timeout) into `SseParser`,
+decodes `StreamEvent` values, and hands frames to the pure synchronous
+`TranscriptReducer`. On an unexpected TCP drop before `done`/`error`, the
+stream clears partial line buffers and reconnects using the last SSE `id:`
+line as `Last-Event-ID` (never JSON `data.id`). For `until=run` waits,
+`wait_for_run_completion` always confirms the settled state via
+`GET /threads/{id}` after `done`.
+
+```mermaid
+sequenceDiagram
+    participant Caller as Caller (CLI / TUI)
+    participant Stream as EventStream + SseParser
+    participant API as api.capy.ai/api/v1
+    participant Reducer as TranscriptReducer
+
+    Caller->>Stream: stream_thread(id, opts)
+    Stream->>API: GET /threads/{id}/stream?frames=subagent
+    API-->>Stream: status, retry: 2000, tool_call, id: 01J... transcript
+    Stream-->>Caller: StreamFrame (raw + decoded)
+    Caller->>Reducer: apply_frame(&frame)
+    Note over Reducer: settles tool_call preview via callId,<br/>records SSE id & message id for dedup
+    API--xStream: unexpected TCP EOF
+    Stream->>Stream: reset partial buffers, sleep retry delay
+    Stream->>API: GET /threads/{id}/stream?frames=subagent<br/>Last-Event-ID: 01J...
+    API-->>Stream: assistant chunks, committed transcript, done
+    Stream-->>Caller: StreamFrame(Done) -> None
+    Caller->>API: GET /threads/{id} (wait_for_run_completion)
+    API-->>Caller: confirmed Thread (Idle / NeedsYou / Failed / Archived)
+```
 
 ## TUI event loop (planned)
 
