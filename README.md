@@ -74,6 +74,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 - [Architecture](docs/dev/architecture.md) — crate boundaries, data flow, and
   the decisions behind them.
 - [TUI architecture](docs/dev/tui-architecture.md) — TEA loop, 1+1 SSE budget, `tachyonfx` motion, and `Osc8Backend`.
+- [Releasing](docs/dev/releasing.md) — tagging a release, required secrets, and how the npm/Homebrew/crates.io pipeline works.
 
 ## License
 

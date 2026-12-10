@@ -4,5 +4,19 @@
   "description": "A CLI and TUI for Capy (unofficial)",
   "license": "MIT",
   "repository": "github:labcoder/capy-ai",
-  "files": ["README.md"]
+  "bin": {
+    "capy": "bin/capy.js"
+  },
+  "files": [
+    "bin/capy.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "optionalDependencies": {
+    "@capy-ai/darwin-arm64": "0.0.1",
+    "@capy-ai/darwin-x64": "0.0.1",
+    "@capy-ai/linux-x64": "0.0.1",
+    "@capy-ai/linux-arm64": "0.0.1",
+    "@capy-ai/win32-x64": "0.0.1"
+  }
 }

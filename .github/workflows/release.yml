@@ -1,0 +1,299 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build and stage, publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true' }}
+
+jobs:
+  validate:
+    name: version guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches all three manifests
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag="${GITHUB_REF#refs/tags/v}"
+          cargo_v="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          npm_v="$(node -p "require('./package.json').version")"
+          api_v="$(sed -n 's#.*capy-api = { path = "\.\./capy-api", version = "\([^"]*\)".*#\1#p' crates/capy-cli/Cargo.toml)"
+          fail=0
+          for manifest in "root Cargo.toml:$cargo_v" "package.json:$npm_v" "crates/capy-cli/Cargo.toml capy-api dependency:$api_v"; do
+            name="${manifest%%:*}"
+            version="${manifest#*:}"
+            if [ "$version" != "$tag" ]; then
+              echo "::error::$name version '$version' does not match tag v$tag"
+              fail=1
+            fi
+          done
+          exit $fail
+
+  build:
+    name: build ${{ matrix.target }}
+    needs: validate
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-14 }
+          - { target: x86_64-apple-darwin, os: macos-14 }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        run: cargo build --release --locked -p capy-ai --target "$RUST_TARGET"
+
+      - name: Package (tar.gz)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p "dist/capy-$RUST_TARGET"
+          cp "target/$RUST_TARGET/release/capy" "dist/capy-$RUST_TARGET/"
+          tar -czf "capy-v$VERSION-$RUST_TARGET.tar.gz" -C dist "capy-$RUST_TARGET"
+
+      - name: Package (zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "dist/capy-$env:RUST_TARGET" | Out-Null
+          Copy-Item "target/$env:RUST_TARGET/release/capy.exe" "dist/capy-$env:RUST_TARGET/"
+          Compress-Archive -Path "dist/capy-$env:RUST_TARGET" -DestinationPath "capy-v$env:VERSION-$env:RUST_TARGET.zip"
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: capy-v${{ env.VERSION }}-${{ matrix.target }}
+          path: capy-v${{ env.VERSION }}-${{ matrix.target }}.*
+
+  release:
+    name: GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        shell: bash
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub release
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" dist/* \
+            --title "capy v$VERSION" \
+            --generate-notes
+
+  publish-crates:
+    name: crates.io
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Verify crates package cleanly
+        # capy-ai's dependency on capy-api only resolves once capy-api is on
+        # crates.io, so capy-ai is packaged with --no-verify here; cargo
+        # publish -p capy-ai runs full verification after the index wait.
+        run: cargo package --locked -p capy-api && cargo package --locked --no-verify -p capy-ai
+
+      - name: Publish capy-api
+        if: env.DRY_RUN != 'true' && env.CARGO_REGISTRY_TOKEN != ''
+        run: cargo publish -p capy-api
+
+      - name: Wait for crates.io index visibility
+        if: env.DRY_RUN != 'true' && env.CARGO_REGISTRY_TOKEN != ''
+        run: |
+          for _ in $(seq 1 30); do
+            if curl -sfL "https://crates.io/api/v1/crates/capy-api/$VERSION/download" -o /dev/null; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "capy-api $VERSION not visible on crates.io after 5 minutes" >&2
+          exit 1
+
+      - name: Publish capy-ai
+        if: env.DRY_RUN != 'true' && env.CARGO_REGISTRY_TOKEN != ''
+        run: cargo publish -p capy-ai
+
+  publish-npm:
+    name: npm
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    env:
+      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Download and unpack archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Extract binaries
+        shell: bash
+        working-directory: dist
+        run: |
+          for f in *.tar.gz; do tar -xzf "$f"; done
+          for f in *.zip; do unzip -q "$f"; done
+          rm -f SHA256SUMS.txt
+
+      - name: Stage npm packages
+        run: node scripts/release/stage-npm.mjs --version "$VERSION" --artifacts dist --out npm-staged
+
+      - name: Publish platform packages then cli
+        if: env.DRY_RUN != 'true' && env.NODE_AUTH_TOKEN != ''
+        run: |
+          cd npm-staged/@capy-ai
+          for pkg in darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64; do
+            npm publish "$pkg" --access public --provenance
+          done
+          npm publish cli --access public --provenance
+
+  homebrew:
+    name: Homebrew tap
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          fi
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        shell: bash
+        working-directory: dist
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Render formula
+        run: |
+          node scripts/release/render-homebrew.mjs \
+            --version "$VERSION" \
+            --sums dist/SHA256SUMS.txt \
+            --out Formula/capy-ai.rb
+          ruby -c Formula/capy-ai.rb
+
+      - name: Push formula to tap
+        if: env.DRY_RUN != 'true' && env.HOMEBREW_TAP_TOKEN != ''
+        run: |
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/labcoder/homebrew-tap.git" tap
+          mkdir -p tap/Formula
+          cp Formula/capy-ai.rb tap/Formula/capy-ai.rb
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/capy-ai.rb
+          git commit -m "capy-ai $VERSION"
+          git push origin HEAD
