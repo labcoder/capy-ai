@@ -23,6 +23,7 @@ pub async fn run(params: TuiCmdParams, out: OutputConfig) -> Result<ExitCode, Cl
     let view = match params.view {
         TuiViewArg::Captains => MissionView::Captains,
         TuiViewArg::Inbox => MissionView::Inbox,
+        TuiViewArg::Overview => MissionView::Overview,
     };
     run_mission(
         MissionParams {

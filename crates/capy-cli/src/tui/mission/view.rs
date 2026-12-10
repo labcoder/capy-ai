@@ -13,6 +13,7 @@ use crate::tui::mission::MissionView;
 use crate::tui::mission::digest::render_digest;
 use crate::tui::mission::inbox::{InboxRenderCtx, render_inbox};
 use crate::tui::mission::keymap::MissionFocus;
+use crate::tui::mission::overview::render_overview;
 use crate::tui::mission::state::{
     MissionModal, MissionState, NarrowPane, filtered_mission_commands,
 };
@@ -33,6 +34,8 @@ pub struct MissionFrameRegions {
     pub chat_max_scroll: u16,
     pub digest_viewport_height: u16,
     pub digest_max_scroll: u16,
+    pub overview_viewport_height: u16,
+    pub overview_max_scroll: u16,
 }
 
 /// Renders the complete `capy tui` Mission Control frame.
@@ -86,6 +89,18 @@ pub fn render(
             };
             regions.links.extend(render_inbox(frame, root[1], &ctx));
         }
+        MissionView::Overview => {
+            let (vp_h, max_s) = render_overview(
+                frame,
+                root[1],
+                &state.overview,
+                &state.tree,
+                state.focus == MissionFocus::Sidebar,
+                theme,
+            );
+            regions.overview_viewport_height = vp_h;
+            regions.overview_max_scroll = max_s;
+        }
     }
 
     render_footer(frame, root[2], state, theme);
@@ -119,6 +134,11 @@ fn render_top_bar(
     } else {
         theme.dim()
     };
+    let overview_style = if state.view == MissionView::Overview {
+        theme.accent_style().add_modifier(Modifier::BOLD)
+    } else {
+        theme.dim()
+    };
 
     let cap_label = if narrow {
         "[1] Crew"
@@ -130,12 +150,15 @@ fn render_top_bar(
     } else {
         "[2] Inbox".to_owned()
     };
+    let overview_label = if narrow { "[3] Over" } else { "[3] Overview" };
 
     let mut spans = vec![
         Span::raw(" "),
         Span::styled(cap_label, cap_style),
         Span::raw("  "),
         Span::styled(inbox_label, inbox_style),
+        Span::raw("  "),
+        Span::styled(overview_label, overview_style),
     ];
 
     if !narrow && let Some(proj) = state.project_label.as_deref() {
@@ -442,7 +465,11 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &MissionState, theme:
             " j/k select · i inline reply · o open gate · Enter jump to chat · 1 captains · r refresh · q quit"
         }
         (MissionView::Inbox, MissionFocus::Transcript, _) => {
-            " 1 captains · 2 inbox · r refresh · q quit"
+            " 1 captains · 2 inbox · 3 overview · r refresh · q quit"
+        }
+        (MissionView::Overview, _, true) => " j/k scroll · 1 crew · 2 inbox · r refresh · q quit",
+        (MissionView::Overview, _, false) => {
+            " j/k/PgUp/PgDn scroll · 1 captains · 2 inbox · r refresh · ? help · q quit"
         }
     };
 
@@ -621,7 +648,10 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
 
     let entries = [
         ("Views & Navigation", ""),
-        ("  1 / 2", "Switch Captains & Chat / Needs-You Inbox"),
+        (
+            "  1 / 2 / 3",
+            "Switch Captains / Needs-You Inbox / Overview",
+        ),
         ("  j / k / ↑ / ↓", "Move cursor or scroll active pane"),
         (
             "  Space / ← / →",

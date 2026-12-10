@@ -127,7 +127,7 @@ fn map_composer_key(key: KeyEvent, has_unconfirmed_chip: bool) -> MissionKeyActi
                 MissionKeyAction::ComposerSubmit
             }
         }
-        // Printable keys (1, 2, d, s, r, j, k, q, b, Tab) stay literal inside the editor.
+        // Printable keys (1, 2, 3, d, s, r, j, k, q, b, Tab) stay literal inside the editor.
         _ => MissionKeyAction::ComposerInput(key),
     }
 }
@@ -148,6 +148,7 @@ fn map_common_nav(key: KeyEvent, ctrl: bool, alt: bool) -> Option<MissionKeyActi
         KeyCode::Char('q') => Some(MissionKeyAction::Quit),
         KeyCode::Char('1') => Some(MissionKeyAction::SwitchView(MissionView::Captains)),
         KeyCode::Char('2') => Some(MissionKeyAction::SwitchView(MissionView::Inbox)),
+        KeyCode::Char('3') => Some(MissionKeyAction::SwitchView(MissionView::Overview)),
         KeyCode::Char('g') => Some(MissionKeyAction::CycleImageMode),
         KeyCode::Char('r') => Some(MissionKeyAction::Refresh),
         KeyCode::Char(':') => Some(MissionKeyAction::OpenCommandPalette),
@@ -171,11 +172,12 @@ fn map_sidebar_key(view: MissionView, key: KeyEvent, ctrl: bool, alt: bool) -> M
         KeyCode::PageDown => MissionKeyAction::PageDown,
         KeyCode::Home => MissionKeyAction::ScrollTop,
         KeyCode::Char('G') | KeyCode::End => MissionKeyAction::ScrollBottom,
-        KeyCode::Enter => MissionKeyAction::Select,
-        KeyCode::Char('i') => MissionKeyAction::FocusComposer,
+        KeyCode::Enter if view != MissionView::Overview => MissionKeyAction::Select,
+        KeyCode::Char('i') if view != MissionView::Overview => MissionKeyAction::FocusComposer,
         KeyCode::Tab => match view {
             MissionView::Captains => MissionKeyAction::FocusChat,
             MissionView::Inbox => MissionKeyAction::FocusComposer,
+            MissionView::Overview => MissionKeyAction::Noop,
         },
         KeyCode::Char(' ') if view == MissionView::Captains => MissionKeyAction::ToggleExpand,
         KeyCode::Right if view == MissionView::Captains => MissionKeyAction::Expand,
@@ -185,7 +187,7 @@ fn map_sidebar_key(view: MissionView, key: KeyEvent, ctrl: bool, alt: bool) -> M
         KeyCode::Char('l') if view == MissionView::Captains => MissionKeyAction::FocusChat,
         KeyCode::Char('d') if view == MissionView::Captains => MissionKeyAction::ToggleDigest,
         KeyCode::Char('s') if view == MissionView::Captains => MissionKeyAction::ToggleSubagents,
-        KeyCode::Char('o') => MissionKeyAction::OpenExternalUrl,
+        KeyCode::Char('o') if view != MissionView::Overview => MissionKeyAction::OpenExternalUrl,
         KeyCode::Esc => MissionKeyAction::CancelOrEscape,
         _ => MissionKeyAction::Noop,
     }

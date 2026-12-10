@@ -24,8 +24,9 @@ use crate::tui::images::{
 };
 use crate::tui::mission::loader::{
     SNAPSHOT_REFRESH_INTERVAL, fetch_snapshot, spawn_crew_loader, spawn_digest_loader,
-    spawn_focused_thread_worker, spawn_inbox_reply, spawn_interrupt, spawn_refresh_thread,
-    spawn_send_message, spawn_snapshot_refresh, spawn_subagent_worker, spawn_upload_file,
+    spawn_focused_thread_worker, spawn_inbox_reply, spawn_interrupt, spawn_overview_loader,
+    spawn_refresh_thread, spawn_send_message, spawn_snapshot_refresh, spawn_subagent_worker,
+    spawn_upload_file,
 };
 use crate::tui::mission::state::{
     MissionAction, MissionEffect, MissionState, NarrowPane, reduce, sync_chat_focus,
@@ -239,6 +240,10 @@ fn seed_initial_selection(
     thread_id: Option<&str>,
     effects: &mut Vec<MissionEffect>,
 ) {
+    if state.view == MissionView::Overview && state.overview.should_lazy_load() {
+        state.overview.mark_loading();
+        effects.push(MissionEffect::LoadOverview);
+    }
     if let Some(cap_id) = captain_id {
         if state.tree.expand_captain(cap_id) {
             effects.push(MissionEffect::LoadCaptainCrew(cap_id.to_owned()));
@@ -446,6 +451,9 @@ fn draw_frame(
     state.digest.last_viewport_height = frame_regions.digest_viewport_height;
     state.digest.last_max_scroll = frame_regions.digest_max_scroll;
     state.digest.scroll = state.digest.scroll.min(state.digest.last_max_scroll);
+    state.overview.last_viewport_height = frame_regions.overview_viewport_height;
+    state.overview.last_max_scroll = frame_regions.overview_max_scroll;
+    state.overview.scroll = state.overview.scroll.min(state.overview.last_max_scroll);
     state.dirty = false;
     spawn_chat_image_downloads(
         rt.client,
@@ -548,6 +556,13 @@ fn execute_effects(effects: Vec<MissionEffect>, state: &MissionState, rt: &mut M
             }
             MissionEffect::LoadCaptainDigest(captain_id) => {
                 spawn_digest_loader(rt.client.clone(), captain_id, rt.action_tx.clone());
+            }
+            MissionEffect::LoadOverview => {
+                spawn_overview_loader(
+                    rt.client.clone(),
+                    rt.project_id.clone(),
+                    rt.action_tx.clone(),
+                );
             }
             MissionEffect::FocusThread(thread_id) => {
                 // Strict 1+1 SSE budget: abort prior thread + subagent streams immediately.
