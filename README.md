@@ -6,9 +6,11 @@ An unofficial CLI and terminal UI for [Capy AI](https://capy.ai), written in Rus
 and crews, read and send thread messages, stream live agent output, and — with
 `capy attach` — sit in a single thread as a live pane next to your editor.
 
-> **Status: early v0.1 development.** The workspace, CI, and documentation
-> structure are in place; the API client, commands, and TUI are being built
-> milestone by milestone. Nothing below is usable yet unless it says otherwise.
+> **Status: v1 core CLI implemented; TUI & Rex installer in progress.** The
+> `capy-api` HTTP/SSE client, terminal protocol layer, and core CLI commands
+> (`auth`, `config`, `doctor`, `projects`, `captains`, `threads`,
+> `send`, `messages`, `tail`, `subagents`, `attachments`) are
+> implemented. `capy attach`, `capy tui`, and `capy rex` remain planned.
 
 Not affiliated with Capy. Built because a terminal is a good place to work.
 
@@ -24,17 +26,14 @@ npm install -g @capy-ai/cli  # platform binaries via optionalDependencies
 
 ## Quickstart
 
-Once the first release ships:
-
 ```sh
 capy auth login                 # store an API key in ~/.config/capy/config.toml
 capy projects ls                # see what you have access to
 capy threads ls --needs-you     # what is waiting on you
 capy send <THREAD_ID> "Ship it" # message a thread
-capy attach <THREAD_ID>         # live pane: transcript + composer, one thread
+capy tail <THREAD_ID>           # stream live events over SSE
+capy attach <THREAD_ID>         # (planned) live pane: transcript + composer
 ```
-
-Today the binary only answers `--version` and `--help`.
 
 ## Repository layout
 
@@ -67,6 +66,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 ## Documentation
 
 - [User guide](docs/user/README.md) — how `capy` works and what each command does.
+- [CLI reference](docs/user/cli.md) — auth, config, commands, piping/JSON/TSV, and exit codes.
 - [Architecture](docs/dev/architecture.md) — crate boundaries, data flow, and
   the decisions behind them.
 
