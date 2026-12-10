@@ -88,7 +88,7 @@ pub fn render(
     theme: Theme,
     reduced_motion: bool,
     viewport_cols: u16,
-    occluding_rect: Option<Rect>,
+    occluding_rects: &[Rect],
 ) -> TranscriptRenderOutput {
     render_with_focus(
         frame,
@@ -98,7 +98,7 @@ pub fn render(
         reduced_motion,
         true,
         viewport_cols,
-        occluding_rect,
+        occluding_rects,
     )
 }
 
@@ -111,7 +111,7 @@ pub(crate) fn render_with_focus(
     reduced_motion: bool,
     _focused: bool,
     viewport_cols: u16,
-    occluding_rect: Option<Rect>,
+    occluding_rects: &[Rect],
 ) -> TranscriptRenderOutput {
     let mut links = Vec::new();
     let content_col = chat_content_rect(area, state.density);
@@ -231,7 +231,7 @@ pub(crate) fn render_with_focus(
             start_idx,
             end_idx,
             protocol,
-            occluding_rect,
+            occluding_rects,
         )
     } else {
         Vec::new()
@@ -269,7 +269,7 @@ fn render_visible_images(
     start_idx: usize,
     end_idx: usize,
     protocol: ImageProtocol,
-    occluding_rect: Option<Rect>,
+    occluding_rects: &[Rect],
 ) -> Vec<Rect> {
     let mut excluded_rects = Vec::new();
     let font_size = state.image_config.font_size;
@@ -300,7 +300,7 @@ fn render_visible_images(
 
         // Hide overlapping previews cleanly when a modal/overlay intersects them so
         // Clear/overlay drawing never corrupts Kitty U=1 placeholder cells.
-        if occluding_rect.is_some_and(|modal| modal.intersects(img_rect)) {
+        if occluding_rects.iter().any(|rect| rect.intersects(img_rect)) {
             continue;
         }
 

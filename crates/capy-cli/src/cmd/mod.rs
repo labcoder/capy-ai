@@ -7,6 +7,7 @@ pub mod config;
 pub mod doctor;
 pub mod issues;
 pub mod messages;
+pub mod models;
 pub mod projects;
 pub mod reviews;
 pub mod rex;
@@ -174,6 +175,7 @@ async fn dispatch_command(command: Command, out: OutputConfig) -> Result<ExitCod
         Command::Attachments { command } => attachments::run(command, out).await,
         Command::Issues { command } => issues::run(command, out).await,
         Command::Reviews { command } => reviews::run(command, out).await,
+        Command::Models { command } => models::run(command, out).await,
         Command::Usage {
             command,
             from,

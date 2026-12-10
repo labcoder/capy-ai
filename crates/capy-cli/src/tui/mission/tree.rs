@@ -63,6 +63,14 @@ pub fn captain_badges(
     }
 }
 
+/// Hit-tested sidebar row rectangle and expand-glyph rectangle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreeHitRow {
+    pub rect: Rect,
+    pub glyph_rect: Rect,
+    pub row_idx: usize,
+}
+
 /// One flattened row rendered in the Captains & Crew left rail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TreeRow {
@@ -470,9 +478,9 @@ pub fn render_tree(
     focused: bool,
     density: UiDensity,
     theme: Theme,
-) {
+) -> Vec<TreeHitRow> {
     if area.width < 4 || area.height < 2 {
-        return;
+        return Vec::new();
     }
 
     let pad_x = u16::from(area.width >= 16);
@@ -503,7 +511,7 @@ pub fn render_tree(
 
     let inner = chunks[1];
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return Vec::new();
     }
 
     let rows = tree.rows();
@@ -515,12 +523,13 @@ pub fn render_tree(
             ))),
             inner,
         );
-        return;
+        return Vec::new();
     }
 
     let max_cols = usize::from(inner.width);
     let group_gaps = density == UiDensity::Comfortable && inner.height >= 8;
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows.len() + 4);
+    let mut line_to_row: Vec<Option<usize>> = Vec::with_capacity(rows.len() + 4);
     let mut cursor_line_idx = 0usize;
 
     for (idx, row) in rows.iter().enumerate() {
@@ -532,6 +541,7 @@ pub fn render_tree(
             )
         {
             lines.push(Line::default());
+            line_to_row.push(None);
         }
         if idx == tree.cursor {
             cursor_line_idx = lines.len();
@@ -546,6 +556,7 @@ pub fn render_tree(
         } else {
             line
         });
+        line_to_row.push(Some(idx));
     }
 
     let visible_height = usize::from(inner.height);
@@ -554,8 +565,26 @@ pub fn render_tree(
     } else {
         0
     };
-    let slice = &lines[scroll_top.min(lines.len())..];
+    let start = scroll_top.min(lines.len());
+    let slice = &lines[start..];
+    let hit_rows = line_to_row[start..]
+        .iter()
+        .take(visible_height)
+        .enumerate()
+        .filter_map(|(vis_idx, maybe_row_idx)| {
+            let row_idx = (*maybe_row_idx)?;
+            let row_y = inner.y.saturating_add(u16::try_from(vis_idx).unwrap_or(0));
+            let row_rect = Rect::new(inner.x, row_y, inner.width, 1);
+            let glyph_rect = Rect::new(inner.x, row_y, inner.width.min(3), 1);
+            Some(TreeHitRow {
+                rect: row_rect,
+                glyph_rect,
+                row_idx,
+            })
+        })
+        .collect();
     frame.render_widget(Paragraph::new(slice.to_vec()), inner);
+    hit_rows
 }
 
 #[allow(clippy::too_many_lines)]

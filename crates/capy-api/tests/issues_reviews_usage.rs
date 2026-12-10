@@ -528,3 +528,119 @@ async fn usage_report_and_series_deserialize_special_floats() {
     assert!(reqs[1].target.contains("groupBy=thread"));
     assert!(reqs[1].target.contains("projectIds=proj_1"));
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn list_models_parses_69_models_lenient_nulls_and_retries_503() {
+    let mut items_json = Vec::with_capacity(69);
+    items_json.push(
+        r#"{
+            "id": "anthropic/claude-sonnet-4-6",
+            "name": "Claude Sonnet 4.6",
+            "billing": "Claude Sub",
+            "route": "member_seat",
+            "reasoningModes": ["low", "medium", "high", "max"],
+            "fast": false,
+            "pro": true,
+            "ultrafast": false
+        }"#
+        .to_owned(),
+    );
+    items_json.push(
+        r#"{
+            "id": "google/gemini-4-hydrogen",
+            "name": "Gemini 4 Hydrogen",
+            "billing": "Capy API",
+            "route": "capy",
+            "reasoningModes": ["minimal", "low", "medium", "high", "quantum_future"],
+            "fast": true,
+            "pro": false,
+            "ultrafast": false
+        }"#
+        .to_owned(),
+    );
+    items_json.push(
+        r#"{
+            "id": "openai/gpt-5.4",
+            "name": null,
+            "billing": null,
+            "route": "enterprise_pool",
+            "reasoningModes": null,
+            "fast": null,
+            "pro": null,
+            "ultrafast": null
+        }"#
+        .to_owned(),
+    );
+    for idx in 3..69 {
+        items_json.push(format!(
+            r#"{{
+                "id": "vendor/model-{idx}",
+                "name": "Catalog Model {idx}",
+                "billing": "Org Key",
+                "route": "org_credential",
+                "reasoningModes": ["low", "high"],
+                "fast": false,
+                "pro": false,
+                "ultrafast": false
+            }}"#
+        ));
+    }
+
+    let openapi_payload = format!(
+        r#"{{
+            "items": [{}],
+            "default": {{
+                "modelId": "anthropic/claude-sonnet-4-6",
+                "source": "personal",
+                "skipped": []
+            }},
+            "extraCatalogMeta": true
+        }}"#,
+        items_json.join(",")
+    );
+    let alt_default_payload = r#"{
+        "items": [{
+            "id": "google/gemini-4-hydrogen",
+            "name": "Gemini 4 Hydrogen",
+            "billing": "Capy API",
+            "route": "capy",
+            "reasoningModes": ["high"],
+            "fast": false,
+            "pro": false,
+            "ultrafast": false
+        }],
+        "defaultModel": "google/gemini-4-hydrogen"
+    }"#;
+
+    let server = MockServer::start(vec![
+        StubResponse::json(
+            503,
+            r#"{"message":"temporarily unavailable","retryAfterSeconds":0}"#,
+        ),
+        StubResponse::json(200, &openapi_payload),
+        StubResponse::json(200, alt_default_payload),
+    ])
+    .await;
+    let client = test_client(&server.base_url);
+
+    let list = client.list_models().await.expect("list 69 models");
+    assert_eq!(list.items.len(), 69);
+    assert_eq!(list.default_model_id(), Some("anthropic/claude-sonnet-4-6"));
+    assert_eq!(list.items[0].billing, "Claude Sub");
+    assert_eq!(list.items[1].reasoning_modes.len(), 5);
+    assert_eq!(list.items[2].name, "");
+    assert!(!list.items[2].fast);
+    assert_eq!(
+        list.items[2].route,
+        capy_api::models::ModelRoute::Unknown("enterprise_pool".to_owned())
+    );
+
+    let alt = client.list_models().await.expect("alt defaultModel");
+    assert_eq!(alt.default_model_id(), Some("google/gemini-4-hydrogen"));
+
+    let reqs = server.recorded().await;
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs[0].target, "/api/v1/models");
+    assert_eq!(reqs[1].target, "/api/v1/models");
+}

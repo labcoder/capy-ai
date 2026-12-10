@@ -15,12 +15,17 @@ use crate::tui::mission::inbox::{InboxRenderCtx, render_inbox};
 use crate::tui::mission::keymap::MissionFocus;
 use crate::tui::mission::overview::render_overview;
 use crate::tui::mission::state::{
-    MissionModal, MissionState, NarrowPane, filtered_mission_commands,
+    MissionHitMap, MissionModal, MissionState, NarrowPane, filtered_mission_commands,
+    sync_chat_focus,
 };
 use crate::tui::mission::tree::render_tree;
 use crate::tui::motion::{MotionController, MotionRegions};
-use crate::tui::state::AttachState;
+use crate::tui::slash;
+use crate::tui::state::{AttachHitMap, AttachState};
 use crate::tui::theme::Theme;
+use crate::tui::widgets::modal::{
+    centered_modal_rect, render_model_picker_list, render_palette_list,
+};
 use crate::tui::widgets::{
     NARROW_BREAKPOINT, composer, header, render_h_hairline, render_v_hairline, subagents,
     transcript,
@@ -48,6 +53,8 @@ pub fn render(
     theme: Theme,
     motion: &MotionController,
 ) -> MissionFrameRegions {
+    sync_chat_focus(state);
+    state.layout = MissionHitMap::default();
     let area = frame.area();
     let mut regions = MissionFrameRegions::default();
     if area.width < 8 || area.height < 6 {
@@ -66,13 +73,17 @@ pub fn render(
 
     let occluding_modal = state.modal.as_ref().map(|m| modal_rect(area, m));
     let inbox_items = state.inbox_items();
-    render_top_bar(
+    let (tab_cap, tab_inbox, tab_over) = render_top_bar(
         frame,
         Rect::new(root[0].x, root[0].y, root[0].width, 1),
         state,
         inbox_items.len(),
         theme,
     );
+    state.layout.tab_captains = tab_cap;
+    state.layout.tab_inbox = tab_inbox;
+    state.layout.tab_overview = tab_over;
+
     if top_h == 2 {
         render_h_hairline(
             frame,
@@ -104,9 +115,15 @@ pub fn render(
                 sending: state.inbox_sending,
                 theme,
             };
-            regions.links.extend(render_inbox(frame, root[1], &ctx));
+            let inbox_out = render_inbox(frame, root[1], &ctx);
+            regions.links.extend(inbox_out.links);
+            state.layout.inbox_list_area = inbox_out.list_area;
+            state.layout.inbox_rows = inbox_out.rows;
+            state.layout.inbox_detail_area = inbox_out.detail_area;
+            state.layout.inbox_composer_area = inbox_out.composer_area;
         }
         MissionView::Overview => {
+            state.layout.overview_area = root[1];
             let (vp_h, max_s) = render_overview(
                 frame,
                 root[1],
@@ -123,7 +140,9 @@ pub fn render(
     render_footer(frame, root[2], state, theme);
 
     if let Some(modal) = &state.modal {
-        let modal_rect = render_modal(frame, area, state, modal, theme);
+        let (modal_rect, modal_rows) = render_modal(frame, area, state, modal, theme);
+        state.layout.modal_area = modal_rect;
+        state.layout.modal_rows = modal_rows;
         regions.motion.backdrop = Some(area);
         regions.motion.modal = Some(modal_rect);
     }
@@ -137,7 +156,7 @@ fn render_top_bar(
     state: &MissionState,
     inbox_count: usize,
     theme: Theme,
-) {
+) -> (Rect, Rect, Rect) {
     let narrow = area.width < NARROW_BREAKPOINT;
     let cap_style = if state.view == MissionView::Captains {
         theme.accent_style().add_modifier(Modifier::BOLD)
@@ -169,6 +188,9 @@ fn render_top_bar(
     };
     let overview_label = if narrow { "[3] Over" } else { "[3] Overview" };
 
+    let cap_len = cap_label.chars().count();
+    let inbox_len = inbox_label.chars().count();
+    let over_len = overview_label.chars().count();
     let mut spans = vec![
         Span::raw(" "),
         Span::styled(cap_label, cap_style),
@@ -199,7 +221,23 @@ fn render_top_bar(
         spans.push(Span::styled("[Copy]", theme.warning()));
     }
 
+    let tab_rect = |offset_chars: usize, len_chars: usize| -> Rect {
+        let start = u16::try_from(offset_chars).unwrap_or(u16::MAX);
+        if start >= area.width {
+            return Rect::default();
+        }
+        let avail = area.width.saturating_sub(start);
+        let w = u16::try_from(len_chars).unwrap_or(0).min(avail);
+        Rect::new(area.x.saturating_add(start), area.y, w, 1)
+    };
+    let inbox_start = 1 + cap_len + 2;
+    let over_start = inbox_start + inbox_len + 2;
+    let r_cap = tab_rect(1, cap_len);
+    let r_inbox = tab_rect(inbox_start, inbox_len);
+    let r_over = tab_rect(over_start, over_len);
+
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    (r_cap, r_inbox, r_over)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -234,7 +272,8 @@ fn render_captains_view(
 
         match state.narrow_pane {
             NarrowPane::List => {
-                render_tree(
+                state.layout.sidebar_area = area;
+                state.layout.tree_rows = render_tree(
                     frame,
                     area,
                     &state.tree,
@@ -271,7 +310,8 @@ fn render_captains_view(
         ])
         .split(area);
 
-    render_tree(
+    state.layout.sidebar_area = cols[0];
+    state.layout.tree_rows = render_tree(
         frame,
         cols[0],
         &state.tree,
@@ -318,6 +358,7 @@ fn render_captains_view(
             state.focus == MissionFocus::Digest,
             theme,
         );
+        state.layout.digest_area = digest_area;
         regions.motion.drawer = Some(digest_area);
         regions.links.extend(out.links);
         regions.digest_max_scroll = out.max_scroll;
@@ -346,7 +387,7 @@ fn render_captains_view(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn render_chat_pane(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -380,6 +421,7 @@ fn render_chat_pane(
         return;
     };
 
+    chat.layout = AttachHitMap::default();
     if area.height < 6 {
         header::render(frame, area, chat, theme);
         return;
@@ -417,6 +459,26 @@ fn render_chat_pane(
         );
     }
 
+    let slash_open = focus == MissionFocus::Composer && chat.is_slash_popup_open();
+    let slash_matches = if slash_open {
+        chat.slash_matches()
+    } else {
+        Vec::new()
+    };
+    let slash_rect = if slash_open {
+        slash::slash_popup_rect(rows[2], rows[1].y, chat.density, slash_matches.len())
+    } else {
+        None
+    };
+
+    let mut occluding_rects = Vec::new();
+    if let Some(mr) = occluding_modal {
+        occluding_rects.push(mr);
+    }
+    if let Some(sr) = slash_rect {
+        occluding_rects.push(sr);
+    }
+
     let (tx_area, sa_split) = split_subagents_area(rows[1], chat);
     if let Some((divider, drawer, vertical_divider)) = sa_split {
         if vertical_divider {
@@ -424,7 +486,15 @@ fn render_chat_pane(
         } else {
             render_h_hairline(frame, divider, theme);
         }
-        subagents::render_with_focus(frame, drawer, chat, theme, focus == MissionFocus::Subagents);
+        let subagent_rows = subagents::render_with_focus(
+            frame,
+            drawer,
+            chat,
+            theme,
+            focus == MissionFocus::Subagents,
+        );
+        chat.layout.subagents_area = drawer;
+        chat.layout.subagent_rows = subagent_rows;
         regions.motion.drawer = Some(drawer);
     }
 
@@ -436,8 +506,9 @@ fn render_chat_pane(
         motion.is_reduced_motion(),
         focus == MissionFocus::Transcript,
         viewport_cols,
-        occluding_modal,
+        &occluding_rects,
     );
+    chat.layout.transcript_area = tx_area;
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
     regions.excluded_rects = tx_out.excluded_rects;
@@ -453,6 +524,14 @@ fn render_chat_pane(
         motion.is_reduced_motion(),
         focus == MissionFocus::Composer,
     );
+    chat.layout.composer_area = rows[2];
+
+    if let Some(sr) = slash_rect {
+        let hit_rows =
+            slash::render_slash_popup(frame, sr, &slash_matches, chat.slash_selected, theme);
+        chat.layout.slash_popup_area = sr;
+        chat.layout.slash_rows = hit_rows;
+    }
 }
 
 fn split_subagents_area(main: Rect, chat: &AttachState) -> (Rect, Option<(Rect, Rect, bool)>) {
@@ -543,21 +622,11 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &MissionState, theme:
 
 fn modal_rect(area: Rect, modal: &MissionModal) -> Rect {
     let (target_w, target_h) = match modal {
-        MissionModal::CommandPalette { .. } => (64, 19),
-        MissionModal::ModelPicker { .. } => (56, 13),
-        MissionModal::Help => (66, 21),
+        MissionModal::CommandPalette { .. } => (66, 19),
+        MissionModal::ModelPicker { .. } => (74, 18),
+        MissionModal::Help => (72, 24),
     };
-    let width = target_w
-        .min(area.width.saturating_sub(4))
-        .max(24)
-        .min(area.width);
-    let height = target_h
-        .min(area.height.saturating_sub(2))
-        .max(8)
-        .min(area.height);
-    let x = area.x + area.width.saturating_sub(width) / 2;
-    let y = area.y + area.height.saturating_sub(height) / 2;
-    Rect::new(x, y, width, height)
+    centered_modal_rect(area, target_w, target_h)
 }
 
 fn render_modal(
@@ -566,134 +635,38 @@ fn render_modal(
     state: &MissionState,
     modal: &MissionModal,
     theme: Theme,
-) -> Rect {
+) -> (Rect, Vec<(Rect, usize)>) {
     let rect = modal_rect(area, modal);
-
     frame.render_widget(Clear, rect);
 
-    match modal {
+    let rows = match modal {
         MissionModal::CommandPalette { query, selected } => {
-            render_palette(frame, rect, query, *selected, theme);
+            let items: Vec<(String, String)> = filtered_mission_commands(query)
+                .into_iter()
+                .map(|cmd| (cmd.label().to_owned(), cmd.shortcut().to_owned()))
+                .collect();
+            render_palette_list(frame, rect, query, *selected, &items, theme)
         }
         MissionModal::ModelPicker { query, selected } => {
-            render_model_picker(frame, rect, state, query, *selected, theme);
-        }
-        MissionModal::Help => render_help(frame, rect, theme),
-    }
-
-    rect
-}
-
-fn render_palette(frame: &mut Frame<'_>, rect: Rect, query: &str, selected: usize, theme: Theme) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border(true))
-        .title(Span::styled(" Command Palette ", theme.accent_style()));
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-    if inner.width == 0 || inner.height < 2 {
-        return;
-    }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(inner);
-
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(" > ", theme.accent_style()),
-            Span::styled(query, theme.text()),
-        ])),
-        chunks[0],
-    );
-
-    let items = filtered_mission_commands(query);
-    let mut lines = Vec::new();
-    for (idx, cmd) in items.iter().enumerate() {
-        let shortcut = cmd.shortcut();
-        let line = if shortcut.is_empty() {
-            Line::from(format!(" {}", cmd.label()))
-        } else {
-            Line::from(vec![
-                Span::raw(format!(" {} ", cmd.label())),
-                Span::styled(format!("[{shortcut}]"), theme.dim()),
-            ])
-        };
-        lines.push(if idx == selected {
-            line.style(theme.selected_row())
-        } else {
-            line
-        });
-    }
-    if lines.is_empty() {
-        lines.push(Line::from(Span::styled(
-            " No matching commands",
-            theme.dim(),
-        )));
-    }
-    frame.render_widget(Paragraph::new(lines), chunks[1]);
-}
-
-fn render_model_picker(
-    frame: &mut Frame<'_>,
-    rect: Rect,
-    state: &MissionState,
-    query: &str,
-    selected: usize,
-    theme: Theme,
-) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(theme.border(true))
-        .title(Span::styled(
-            " Model Picker (Alt+M / F3) ",
-            theme.accent_style(),
-        ));
-    let inner = block.inner(rect);
-    frame.render_widget(block, rect);
-    if inner.width == 0 || inner.height < 2 {
-        return;
-    }
-
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1)])
-        .split(inner);
-
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(" filter: ", theme.dim()),
-            Span::styled(query, theme.text()),
-        ])),
-        chunks[0],
-    );
-
-    let models = state.filtered_models(query);
-    let current = state
-        .chat
-        .as_ref()
-        .and_then(AttachState::active_model_label);
-    let lines: Vec<Line<'static>> = models
-        .iter()
-        .enumerate()
-        .map(|(idx, model)| {
-            let marker = if current == Some(model.as_str()) {
-                "● "
+            let items = state.filtered_model_items(query);
+            let total = if state.model_catalog.is_empty() {
+                state.chat.as_ref().map_or(4, |c| c.known_models.len())
             } else {
-                "  "
+                state.model_catalog.len()
             };
-            let line = Line::from(format!(" {marker}{model}"));
-            if idx == selected {
-                line.style(theme.selected_row())
-            } else {
-                line
-            }
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines), chunks[1]);
+            let current = state
+                .chat
+                .as_ref()
+                .and_then(AttachState::active_model_label);
+            render_model_picker_list(frame, rect, query, *selected, &items, total, current, theme)
+        }
+        MissionModal::Help => {
+            render_help(frame, rect, theme);
+            Vec::new()
+        }
+    };
+
+    (rect, rows)
 }
 
 fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
@@ -702,32 +675,49 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
         .border_type(BorderType::Rounded)
         .border_style(theme.border(true))
         .title(Span::styled(
-            " Mission Control Keybindings (? / Esc) ",
+            " Mission Control Keybindings & Slash Commands (? / Esc) ",
             theme.accent_style(),
         ));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
 
     let entries = [
-        ("Views & Navigation", ""),
+        ("Views, Mouse & Navigation", ""),
         (
-            "  1 / 2 / 3",
+            "  1 / 2 / 3  ·  Click Tabs",
             "Switch Captains / Needs-You Inbox / Overview",
         ),
-        ("  j / k / ↑ / ↓", "Move cursor or scroll active pane"),
+        ("  Click Tree / Glyph", "Open thread · Toggle Captain crew"),
+        (
+            "  j / k / ↑ / ↓  ·  Wheel",
+            "Move cursor or scroll hovered pane",
+        ),
         (
             "  Space / ← / →",
             "Expand / collapse Captain crew or Standalone",
         ),
-        ("  Enter", "Open selected thread in live Chat"),
-        ("  b / Esc", "Return to tree / list (or close drawer/modal)"),
-        ("  d / s / t", "Digest inspector / Subagents / Tool details"),
-        ("  g", "Cycle inline images (auto/halfblocks/off)"),
-        ("  o / r", "Open in capy.ai / Refresh snapshot now"),
-        ("  Ctrl+P / :", "Command palette"),
-        ("  q / Ctrl+C", "Exit cleanly (clears OSC 7501 & 7577)"),
-        ("Composer (Chat & Inbox Inline Reply)", ""),
-        ("  i / Tab", "Focus composer (Enter sends / confirms chip)"),
+        (
+            "  Enter / b / Esc",
+            "Open live Chat / Return to tree / Close modal",
+        ),
+        (
+            "  d / s / t / g / o / r",
+            "Digest / Subagents / Tools / Images / Open / Refresh",
+        ),
+        ("  Ctrl+P / :  ·  q / ^C", "Command palette · Exit cleanly"),
+        ("Composer & Slash Commands", ""),
+        (
+            "  /",
+            "Slash popup (/model /compact /digest /captains /quit …)",
+        ),
+        (
+            "  Tab / ↑ / ↓ / Enter / Esc",
+            "Complete / move / run / dismiss slash popup",
+        ),
+        (
+            "  i / Tab  ·  Click Box",
+            "Focus composer (Enter sends / confirms chip)",
+        ),
         ("  Ctrl+J / \\ + Enter / Shift+Enter", "Insert newline"),
         (
             "  Alt+D / F2  ·  Alt+M / F3",

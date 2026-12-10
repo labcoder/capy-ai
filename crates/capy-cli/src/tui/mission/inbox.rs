@@ -90,11 +90,25 @@ pub struct InboxRenderCtx<'a> {
     pub theme: Theme,
 }
 
+/// Layout and hit-testing metadata emitted by [`render_inbox`].
+#[derive(Debug, Default)]
+pub struct InboxRenderOutput {
+    pub links: Vec<LinkSpan>,
+    pub list_area: Rect,
+    pub rows: Vec<(Rect, usize)>,
+    pub detail_area: Rect,
+    pub composer_area: Rect,
+}
+
 /// Renders View 2 (Needs-You Inbox) into `area`, adapting cleanly below 80 columns.
-pub fn render_inbox(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>) -> Vec<LinkSpan> {
-    let mut links = Vec::new();
+pub fn render_inbox(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &InboxRenderCtx<'_>,
+) -> InboxRenderOutput {
+    let mut out = InboxRenderOutput::default();
     if area.width < 8 || area.height < 4 {
-        return links;
+        return out;
     }
 
     let (list_area, detail_area) = if area.width >= NARROW_BREAKPOINT {
@@ -125,20 +139,26 @@ pub fn render_inbox(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>)
         (rows[0], rows[2])
     };
 
-    render_queue_list(frame, list_area, ctx);
+    out.list_area = list_area;
+    out.detail_area = detail_area;
+    out.rows = render_queue_list(frame, list_area, ctx);
     if let Some(item) = ctx.items.get(ctx.cursor) {
-        render_item_detail(frame, detail_area, item, ctx, &mut links);
+        out.composer_area = render_item_detail(frame, detail_area, item, ctx, &mut out.links);
     } else {
         render_empty_detail(frame, detail_area, ctx.theme);
     }
 
-    links
+    out
 }
 
 #[allow(clippy::too_many_lines)]
-fn render_queue_list(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>) {
+fn render_queue_list(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    ctx: &InboxRenderCtx<'_>,
+) -> Vec<(Rect, usize)> {
     if area.width < 4 || area.height < 2 {
-        return;
+        return Vec::new();
     }
     let focused = ctx.focus == MissionFocus::Sidebar;
     let pad_x = u16::from(area.width >= 16);
@@ -168,7 +188,7 @@ fn render_queue_list(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>
 
     let inner = chunks[1];
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return Vec::new();
     }
 
     if ctx.items.is_empty() {
@@ -179,7 +199,7 @@ fn render_queue_list(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>
             ))),
             inner,
         );
-        return;
+        return Vec::new();
     }
 
     let max_cols = usize::from(inner.width);
@@ -250,8 +270,16 @@ fn render_queue_list(frame: &mut Frame<'_>, area: Rect, ctx: &InboxRenderCtx<'_>
     } else {
         0
     };
-    let slice = &lines[scroll_top.min(lines.len())..];
+    let start = scroll_top.min(lines.len());
+    let slice = &lines[start..];
+    let hit_rows = (0..slice.len().min(visible_h))
+        .map(|vis_idx| {
+            let row_y = inner.y.saturating_add(u16::try_from(vis_idx).unwrap_or(0));
+            (Rect::new(inner.x, row_y, inner.width, 1), start + vis_idx)
+        })
+        .collect();
     frame.render_widget(Paragraph::new(slice.to_vec()), inner);
+    hit_rows
 }
 
 fn render_empty_detail(frame: &mut Frame<'_>, area: Rect, theme: Theme) {
@@ -288,7 +316,7 @@ fn render_item_detail(
     item: &InboxItem,
     ctx: &InboxRenderCtx<'_>,
     links: &mut Vec<LinkSpan>,
-) {
+) -> Rect {
     let (badge, badge_style, is_conversation, ask_text) =
         describe_ask_opt(item.thread.ask.as_ref(), ctx.theme);
     let show_inline_reply = is_conversation && !item.refreshing_after_reply;
@@ -423,6 +451,9 @@ fn render_item_detail(
 
     if let Some(r_area) = reply_area {
         render_inline_reply(frame, r_area, ctx);
+        r_area
+    } else {
+        Rect::default()
     }
 }
 

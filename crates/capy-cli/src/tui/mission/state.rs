@@ -5,12 +5,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use capy_api::models::{
-    Captain, CaptainDigest, DeliveryMode, Issue, IssueState, Message, MessageFile, Project,
-    Subagent, Thread, ThreadAskKind, ThreadStatus,
+    Captain, CaptainDigest, DeliveryMode, Issue, IssueState, Message, MessageFile, ModelEntry,
+    ModelListResponse, Project, Subagent, Thread, ThreadAskKind, ThreadStatus,
 };
 use capy_api::stream::StreamFrame;
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyEvent, MouseEvent};
 use image::DynamicImage;
+use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui_textarea::TextArea;
 
@@ -19,17 +20,19 @@ use crate::term::osc7501::{BlockedKind, StatusRecord};
 use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
 use crate::tui::keymap::Focus;
 use crate::tui::mission::MissionView;
-use crate::tui::mission::actions::{apply_key_action, apply_mouse_scroll, apply_paste};
+use crate::tui::mission::actions::{
+    apply_key_action, apply_mouse, apply_mouse_scroll, apply_paste, execute_slash_command,
+};
 use crate::tui::mission::digest::{DigestLoadStatus, DigestState};
 use crate::tui::mission::inbox::{InboxItem, build_inbox_items};
 use crate::tui::mission::keymap::{MissionFocus, map_mission_key};
 use crate::tui::mission::overview::{OverviewState, UsageBalanceStatus};
-use crate::tui::mission::tree::CrewTree;
-use crate::tui::modal::filtered_models;
+use crate::tui::mission::tree::{CrewTree, TreeHitRow};
+use crate::tui::modal::{ModelPickerItem, filtered_model_items, filtered_models};
 use crate::tui::osc_sync::build_mission_osc7501_record;
 use crate::tui::state::{
-    AskReplyState, AttachAction, AttachEffect, AttachState, StreamHealth, delivery_label,
-    reduce as reduce_attach, short_id,
+    AskReplyState, AttachAction, AttachEffect, AttachState, DEFAULT_MODELS, StreamHealth,
+    delivery_label, reduce as reduce_attach, short_id,
 };
 use crate::tui::widgets::NARROW_BREAKPOINT;
 
@@ -73,10 +76,12 @@ impl MissionSummary {
 pub enum MissionAction {
     Key(KeyEvent),
     Paste(String),
+    Mouse(MouseEvent),
     MouseScrollUp(u16),
     MouseScrollDown(u16),
     FocusChanged(bool),
     Resize(u16, u16),
+    ModelsLoaded(ModelListResponse),
     SnapshotLoaded {
         captains: Vec<Captain>,
         threads: Vec<Thread>,
@@ -258,6 +263,27 @@ pub struct MissionState {
     pub image_mode: ImageMode,
     pub image_config: ImageConfig,
     pub density: UiDensity,
+    pub model_catalog: Vec<ModelEntry>,
+    pub default_model_id: Option<String>,
+    pub layout: MissionHitMap,
+}
+
+/// Hit-tested layout rectangles populated on each rendered frame for `capy tui`.
+#[derive(Debug, Clone, Default)]
+pub struct MissionHitMap {
+    pub tab_captains: Rect,
+    pub tab_inbox: Rect,
+    pub tab_overview: Rect,
+    pub sidebar_area: Rect,
+    pub tree_rows: Vec<TreeHitRow>,
+    pub digest_area: Rect,
+    pub inbox_list_area: Rect,
+    pub inbox_rows: Vec<(Rect, usize)>,
+    pub inbox_detail_area: Rect,
+    pub inbox_composer_area: Rect,
+    pub overview_area: Rect,
+    pub modal_area: Rect,
+    pub modal_rows: Vec<(Rect, usize)>,
 }
 
 impl MissionState {
@@ -293,6 +319,9 @@ impl MissionState {
             image_mode: ImageMode::Auto,
             image_config: ImageConfig::for_tests(),
             density: UiDensity::Comfortable,
+            model_catalog: Vec::new(),
+            default_model_id: None,
+            layout: MissionHitMap::default(),
         }
     }
 
@@ -424,6 +453,11 @@ impl MissionState {
         next_chat.image_config = self.image_config;
         next_chat.image_cache = prev_image_cache;
         next_chat.density = self.density;
+        next_chat.is_mission_chat = true;
+        next_chat.model_catalog.clone_from(&self.model_catalog);
+        next_chat
+            .default_model_id
+            .clone_from(&self.default_model_id);
         for m in prev_models {
             next_chat.record_known_model(Some(&m));
         }
@@ -471,13 +505,47 @@ impl MissionState {
         None
     }
 
-    /// Returns the filtered model choices for the Model Picker modal.
+    /// Returns the filtered model IDs for the Model Picker modal.
     pub fn filtered_models(&self, query: &str) -> Vec<String> {
-        let known = self
-            .chat
-            .as_ref()
-            .map_or(&[][..], |c| c.known_models.as_slice());
-        filtered_models(known, query)
+        if self.model_catalog.is_empty() {
+            let known: Vec<String> = self.chat.as_ref().map_or_else(
+                || DEFAULT_MODELS.iter().map(|s| (*s).to_owned()).collect(),
+                |c| c.known_models.clone(),
+            );
+            filtered_models(&known, query)
+        } else {
+            self.filtered_model_items(query)
+                .into_iter()
+                .map(|m| m.id)
+                .collect()
+        }
+    }
+
+    /// Returns rich, fuzzy-filtered model entries for the Model Picker modal.
+    pub fn filtered_model_items(&self, query: &str) -> Vec<ModelPickerItem> {
+        let fallback_default: Vec<String>;
+        let known: &[String] = if let Some(chat) = &self.chat {
+            &chat.known_models
+        } else {
+            fallback_default = DEFAULT_MODELS.iter().map(|s| (*s).to_owned()).collect();
+            &fallback_default
+        };
+        filtered_model_items(
+            &self.model_catalog,
+            known,
+            self.default_model_id.as_deref(),
+            query,
+        )
+    }
+
+    /// Returns `true` when the active chat composer's `/` slash popup is visible.
+    pub fn has_slash_popup_open(&self) -> bool {
+        self.view == MissionView::Captains
+            && self.focus == MissionFocus::Composer
+            && self
+                .chat
+                .as_ref()
+                .is_some_and(AttachState::is_slash_popup_open)
     }
 
     pub(crate) fn clamp_inbox_cursor(&mut self) {
@@ -532,8 +600,17 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
             apply_key_action(state, mapped, &mut effects);
         }
         MissionAction::Paste(raw) => apply_paste(state, raw),
+        MissionAction::Mouse(mouse) => apply_mouse(state, mouse, &mut effects),
         MissionAction::MouseScrollUp(lines) => apply_mouse_scroll(state, true, lines),
         MissionAction::MouseScrollDown(lines) => apply_mouse_scroll(state, false, lines),
+        MissionAction::ModelsLoaded(resp) => {
+            state.default_model_id = resp.default_model_id().map(str::to_owned);
+            state.model_catalog.clone_from(&resp.items);
+            if let Some(chat) = &mut state.chat {
+                chat.apply_models_loaded(resp);
+            }
+            state.dirty = true;
+        }
         MissionAction::FocusChanged(focused) => {
             state.window_focused = focused;
             state.dirty = true;
@@ -871,7 +948,18 @@ pub(crate) fn forward_attach(
         state.dirty = true;
         chat.dirty = false;
     }
-    map_attach_effects(thread_id, attach_effects, effects);
+    let mut passthrough = Vec::new();
+    let mut slash_cmds = Vec::new();
+    for eff in attach_effects {
+        match eff {
+            AttachEffect::MissionSlash { cmd, arg } => slash_cmds.push((cmd, arg)),
+            other => passthrough.push(other),
+        }
+    }
+    map_attach_effects(thread_id, passthrough, effects);
+    for (cmd, arg) in slash_cmds {
+        execute_slash_command(state, cmd, arg, effects);
+    }
 }
 
 pub(crate) fn map_attach_effects(
@@ -921,6 +1009,7 @@ pub(crate) fn map_attach_effects(
                 out.push(MissionEffect::SetMouseCapture(enabled));
             }
             AttachEffect::OpenUrl(url) => out.push(MissionEffect::OpenUrl(url)),
+            AttachEffect::MissionSlash { .. } => {}
             AttachEffect::TriggerModalMotion => out.push(MissionEffect::TriggerModalMotion),
             AttachEffect::TriggerDrawerMotion => out.push(MissionEffect::TriggerDrawerMotion),
             AttachEffect::ClearModalMotion => out.push(MissionEffect::ClearModalMotion),

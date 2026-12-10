@@ -1,6 +1,5 @@
 //! Borderless collapsible subagent drawer listing root thread + child subagents.
 
-use capy_api::models::ThreadStatus;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Modifier;
@@ -12,8 +11,13 @@ use crate::tui::keymap::Focus;
 use crate::tui::state::{AttachState, short_id, subagent_status_label};
 use crate::tui::theme::Theme;
 
-pub fn render(frame: &mut Frame<'_>, area: Rect, state: &AttachState, theme: Theme) {
-    render_with_focus(frame, area, state, theme, state.focus == Focus::Subagents);
+pub fn render(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &AttachState,
+    theme: Theme,
+) -> Vec<(Rect, usize)> {
+    render_with_focus(frame, area, state, theme, state.focus == Focus::Subagents)
 }
 
 pub(crate) fn render_with_focus(
@@ -22,9 +26,9 @@ pub(crate) fn render_with_focus(
     state: &AttachState,
     theme: Theme,
     focused: bool,
-) {
+) -> Vec<(Rect, usize)> {
     if area.width < 4 || area.height < 2 {
-        return;
+        return Vec::new();
     }
 
     let pad_x = u16::from(area.width >= 16);
@@ -54,21 +58,18 @@ pub(crate) fn render_with_focus(
 
     let inner = chunks[1];
     if inner.width == 0 || inner.height == 0 {
-        return;
+        return Vec::new();
     }
 
     let mut lines = Vec::with_capacity(state.subagents.len() + 1);
-
-    // Row 0: Root thread.
-    let (root_dot, root_dot_style) = match &state.thread {
-        Some(t) => theme.thread_status_dot(&t.status, t.needs_you),
-        None => theme.thread_status_dot(&ThreadStatus::Idle, false),
-    };
     let root_active = state.focused_subagent_id.is_none();
     let root_marker = if root_active { "▶ " } else { "  " };
+    let root_dot = state.thread.as_ref().map_or(("○", theme.dim()), |t| {
+        theme.thread_status_dot(&t.status, t.needs_you)
+    });
     let root_line = Line::from(vec![
         Span::styled(root_marker, theme.accent_style()),
-        Span::styled(root_dot, root_dot_style),
+        Span::styled(root_dot.0, root_dot.1),
         Span::raw(" Root thread"),
     ]);
     lines.push(apply_selection(
@@ -112,7 +113,18 @@ pub(crate) fn render_with_focus(
         0
     };
     let slice = &lines[scroll_top.min(lines.len())..];
+    let visible_count = slice.len().min(visible_height);
+    let hit_rows = (0..visible_count)
+        .map(|vis_idx| {
+            let row_y = inner.y.saturating_add(u16::try_from(vis_idx).unwrap_or(0));
+            (
+                Rect::new(inner.x, row_y, inner.width, 1),
+                scroll_top + vis_idx,
+            )
+        })
+        .collect();
     frame.render_widget(Paragraph::new(slice.to_vec()), inner);
+    hit_rows
 }
 
 fn apply_selection(line: Line<'static>, selected: bool, theme: Theme) -> Line<'static> {

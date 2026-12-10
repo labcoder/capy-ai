@@ -16,7 +16,8 @@ use crate::term::osc8::LinkSpan;
 use crate::tui::images::ImageLoadRequest;
 use crate::tui::keymap::Focus;
 use crate::tui::motion::{MotionController, MotionRegions};
-use crate::tui::state::AttachState;
+use crate::tui::slash;
+use crate::tui::state::{AttachHitMap, AttachState};
 use crate::tui::theme::Theme;
 
 /// Viewport width below which drawers stack vertically (e.g. Rex iOS).
@@ -60,12 +61,14 @@ pub(crate) fn render_v_hairline(frame: &mut Frame<'_>, area: Rect, theme: Theme)
 }
 
 /// Renders the entire `capy attach` frame into `frame`.
+#[allow(clippy::too_many_lines)]
 pub fn render(
     frame: &mut Frame<'_>,
     state: &mut AttachState,
     theme: Theme,
     motion: &MotionController,
 ) -> FrameRegions {
+    state.layout = AttachHitMap::default();
     let area = frame.area();
     let mut regions = FrameRegions::default();
     if area.width < 4 || area.height < 5 {
@@ -106,6 +109,25 @@ pub fn render(
     }
 
     let occluding_modal = state.modal.as_ref().map(|m| modal::modal_rect(area, m));
+    let slash_open = state.is_slash_popup_open();
+    let slash_matches = if slash_open {
+        state.slash_matches()
+    } else {
+        Vec::new()
+    };
+    let slash_rect = if slash_open {
+        slash::slash_popup_rect(root[2], root[1].y, state.density, slash_matches.len())
+    } else {
+        None
+    };
+
+    let mut occluding_rects = Vec::new();
+    if let Some(mr) = occluding_modal {
+        occluding_rects.push(mr);
+    }
+    if let Some(sr) = slash_rect {
+        occluding_rects.push(sr);
+    }
 
     let (transcript_area, drawer_split) = split_main_area(root[1], state);
     if let Some((divider, drawer, vertical_divider)) = drawer_split {
@@ -114,7 +136,9 @@ pub fn render(
         } else {
             render_h_hairline(frame, divider, theme);
         }
-        subagents::render(frame, drawer, state, theme);
+        let subagent_rows = subagents::render(frame, drawer, state, theme);
+        state.layout.subagents_area = drawer;
+        state.layout.subagent_rows = subagent_rows;
         regions.motion.drawer = Some(drawer);
     }
 
@@ -125,8 +149,9 @@ pub fn render(
         theme,
         motion.is_reduced_motion(),
         area.width,
-        occluding_modal,
+        &occluding_rects,
     );
+    state.layout.transcript_area = transcript_area;
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
     regions.excluded_rects = tx_out.excluded_rects;
@@ -135,10 +160,20 @@ pub fn render(
     regions.max_scroll = tx_out.max_scroll;
 
     composer::render(frame, root[2], state, theme, motion.is_reduced_motion());
+    state.layout.composer_area = root[2];
     render_footer(frame, root[3], state, theme);
 
+    if let Some(sr) = slash_rect {
+        let rows =
+            slash::render_slash_popup(frame, sr, &slash_matches, state.slash_selected, theme);
+        state.layout.slash_popup_area = sr;
+        state.layout.slash_rows = rows;
+    }
+
     if let Some(modal_kind) = &state.modal {
-        let modal_rect = modal::render(frame, area, state, modal_kind, theme);
+        let (modal_rect, modal_rows) = modal::render(frame, area, state, modal_kind, theme);
+        state.layout.modal_area = modal_rect;
+        state.layout.modal_rows = modal_rows;
         regions.motion.backdrop = Some(area);
         regions.motion.modal = Some(modal_rect);
     }

@@ -122,7 +122,7 @@ pub fn filtered_mission_commands(query: &str) -> Vec<MissionPaletteCommand> {
 pub(crate) fn move_modal_selection(state: &mut MissionState, delta: isize) {
     let count = match &state.modal {
         Some(MissionModal::CommandPalette { query, .. }) => filtered_mission_commands(query).len(),
-        Some(MissionModal::ModelPicker { query, .. }) => state.filtered_models(query).len(),
+        Some(MissionModal::ModelPicker { query, .. }) => state.filtered_model_items(query).len(),
         Some(MissionModal::Help) | None => return,
     };
     if count == 0 {
@@ -146,14 +146,19 @@ pub(crate) fn confirm_modal(state: &mut MissionState, effects: &mut Vec<MissionE
             }
         }
         Some(MissionModal::ModelPicker { query, selected }) => {
-            let items = state.filtered_models(&query);
+            let items = state.filtered_model_items(&query);
             state.close_modal(effects);
-            if let Some(chosen) = items.get(selected).cloned()
+            if let Some(chosen) = items.get(selected)
                 && let Some(chat) = &mut state.chat
             {
-                chat.record_known_model(Some(&chosen));
-                chat.selected_model = Some(chosen.clone());
-                state.status_toast = Some(format!("Model override: {chosen}"));
+                chat.record_known_model(Some(&chosen.id));
+                chat.selected_model = Some(chosen.id.clone());
+                let label = if chosen.name.is_empty() || chosen.is_custom {
+                    chosen.id.clone()
+                } else {
+                    format!("{} ({})", chosen.name, chosen.id)
+                };
+                state.status_toast = Some(format!("Model: {label}"));
             }
         }
         Some(MissionModal::Help) => state.close_modal(effects),

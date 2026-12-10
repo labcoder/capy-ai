@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use capy_api::models::{ModelSelection, SendMessageRequest};
 use capy_api::{CapyClient, ForwardPageParams, TranscriptPageParams};
-use crossterm::event::{Event, MouseEventKind};
+use crossterm::event::Event;
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
@@ -125,6 +125,14 @@ pub async fn run_attach(params: AttachParams, out: OutputConfig) -> Result<ExitC
     let input_stop = Arc::new(AtomicBool::new(false));
     let input_thread = spawn_input_reader(term_tx, Arc::clone(&input_stop));
 
+    let models_client = client.clone();
+    let models_tx = action_tx.clone();
+    tokio::spawn(async move {
+        if let Ok(resp) = models_client.list_models().await {
+            let _ = models_tx.send(AttachAction::ModelsLoaded(resp));
+        }
+    });
+
     let root_stream_task = spawn_root_stream(
         client.clone(),
         canonical_id,
@@ -228,11 +236,7 @@ fn handle_term_event(ev: Event, state: &mut AttachState, ctx: &mut RuntimeContex
     let action = match ev {
         Event::Key(key) => Some(AttachAction::Key(key)),
         Event::Paste(text) => Some(AttachAction::Paste(text)),
-        Event::Mouse(mouse) => match mouse.kind {
-            MouseEventKind::ScrollUp => Some(AttachAction::MouseScrollUp(3)),
-            MouseEventKind::ScrollDown => Some(AttachAction::MouseScrollDown(3)),
-            _ => None,
-        },
+        Event::Mouse(mouse) => Some(AttachAction::Mouse(mouse)),
         Event::FocusGained => {
             ctx.motion.set_focused(true);
             Some(AttachAction::FocusChanged(true))
@@ -437,6 +441,7 @@ fn execute_effects(effects: Vec<AttachEffect>, state: &AttachState, ctx: &mut Ru
             AttachEffect::TriggerModalMotion => ctx.motion.trigger_modal_open(),
             AttachEffect::TriggerDrawerMotion => ctx.motion.trigger_drawer_open(),
             AttachEffect::ClearModalMotion => ctx.motion.clear_modal_transitions(),
+            AttachEffect::MissionSlash { .. } => {}
             AttachEffect::SyncOsc7501 => sync_osc7501(state, ctx.status_tracker),
         }
     }

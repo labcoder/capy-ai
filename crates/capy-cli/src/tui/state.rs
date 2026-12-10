@@ -8,24 +8,28 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use capy_api::models::{
-    DeliveryMode, Message, MessageFile, Subagent, SubagentStatus, Thread, ThreadAskKind,
-    ThreadStatus,
+    DeliveryMode, Message, MessageFile, ModelEntry, ModelListResponse, Subagent, SubagentStatus,
+    Thread, ThreadAskKind, ThreadStatus,
 };
 use capy_api::stream::{RunPhase, StreamEvent, StreamFrame, TranscriptReducer, TurnPhase};
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use image::DynamicImage;
+use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui_textarea::TextArea;
+use ratatui_textarea::{CursorMove, TextArea};
 
 use crate::config::UiDensity;
 use crate::term::sanitize::validate_http_url;
 use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
 use crate::tui::keymap::{Focus, KeyAction, map_key};
 use crate::tui::modal::{
-    confirm_modal, filtered_models, filtered_palette_commands, handle_modal_input,
-    move_modal_selection,
+    ModelPickerItem, confirm_modal, filtered_model_items, filtered_models,
+    filtered_palette_commands, handle_modal_input, move_modal_selection,
 };
 use crate::tui::paste::{apply_paste, cancel_unconfirmed_chip, confirm_next_chip};
+use crate::tui::slash::{
+    SlashCommand, SlashSubmit, filtered_slash_commands, is_slash_candidate, resolve_slash_submit,
+};
 
 pub use crate::tui::modal::{ModalKind, PaletteCommand};
 pub use crate::tui::paste::{AttachChipStatus, PendingAttachChip, detect_local_file_path};
@@ -34,7 +38,7 @@ pub use crate::tui::paste::{AttachChipStatus, PendingAttachChip, detect_local_fi
 pub const MAX_SCROLLBACK_MESSAGES: usize = 2_000;
 
 /// Built-in curated model suggestions shown alongside the thread's active model.
-const DEFAULT_MODELS: &[&str] = &[
+pub(crate) const DEFAULT_MODELS: &[&str] = &[
     "anthropic/claude-sonnet-4-6",
     "anthropic/claude-opus-4-6",
     "openai/gpt-5.4",
@@ -62,10 +66,12 @@ pub enum StreamHealth {
 pub enum AttachAction {
     Key(KeyEvent),
     Paste(String),
+    Mouse(MouseEvent),
     MouseScrollUp(u16),
     MouseScrollDown(u16),
     FocusChanged(bool),
     Resize(u16, u16),
+    ModelsLoaded(ModelListResponse),
     InitialLoaded {
         thread: Box<Thread>,
         messages: Vec<Message>,
@@ -134,10 +140,36 @@ pub enum AttachEffect {
     InterruptThread,
     SetMouseCapture(bool),
     OpenUrl(String),
+    MissionSlash {
+        cmd: SlashCommand,
+        arg: Option<String>,
+    },
     TriggerModalMotion,
     TriggerDrawerMotion,
     ClearModalMotion,
     SyncOsc7501,
+}
+
+/// Hit-tested layout rectangles populated on each rendered frame for `capy attach`.
+#[derive(Debug, Clone, Default)]
+pub struct AttachHitMap {
+    pub transcript_area: Rect,
+    pub composer_area: Rect,
+    pub subagents_area: Rect,
+    pub subagent_rows: Vec<(Rect, usize)>,
+    pub slash_popup_area: Rect,
+    pub slash_rows: Vec<(Rect, usize)>,
+    pub modal_area: Rect,
+    pub modal_rows: Vec<(Rect, usize)>,
+}
+
+pub(crate) const fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && col >= rect.x
+        && col < rect.x.saturating_add(rect.width)
+        && row >= rect.y
+        && row < rect.y.saturating_add(rect.height)
 }
 
 /// Complete UI state for `capy attach <THREAD_ID>`.
@@ -158,6 +190,12 @@ pub struct AttachState {
     pub delivery: DeliveryMode,
     pub selected_model: Option<String>,
     pub known_models: Vec<String>,
+    pub model_catalog: Vec<ModelEntry>,
+    pub default_model_id: Option<String>,
+    pub slash_selected: usize,
+    pub slash_dismissed: bool,
+    pub is_mission_chat: bool,
+    pub layout: AttachHitMap,
     pub pending_chips: Vec<PendingAttachChip>,
     next_chip_id: u64,
     pub scroll_offset: u16,
@@ -206,6 +244,12 @@ impl AttachState {
             delivery: DeliveryMode::Steer,
             selected_model: None,
             known_models: DEFAULT_MODELS.iter().map(|s| (*s).to_owned()).collect(),
+            model_catalog: Vec::new(),
+            default_model_id: None,
+            slash_selected: 0,
+            slash_dismissed: false,
+            is_mission_chat: false,
+            layout: AttachHitMap::default(),
             pending_chips: Vec::new(),
             next_chip_id: 1,
             scroll_offset: 0,
@@ -317,9 +361,50 @@ impl AttachState {
         filtered_palette_commands(query)
     }
 
-    /// Returns filtered model choices for the Model Picker.
+    /// Returns filtered model IDs for the Model Picker.
     pub fn filtered_models(&self, query: &str) -> Vec<String> {
-        filtered_models(&self.known_models, query)
+        if self.model_catalog.is_empty() {
+            filtered_models(&self.known_models, query)
+        } else {
+            self.filtered_model_items(query)
+                .into_iter()
+                .map(|m| m.id)
+                .collect()
+        }
+    }
+
+    /// Returns rich, fuzzy-filtered model entries for the Model Picker.
+    pub fn filtered_model_items(&self, query: &str) -> Vec<ModelPickerItem> {
+        filtered_model_items(
+            &self.model_catalog,
+            &self.known_models,
+            self.default_model_id.as_deref(),
+            query,
+        )
+    }
+
+    /// Stores live model catalog entries from `GET /models`.
+    pub fn apply_models_loaded(&mut self, resp: ModelListResponse) {
+        self.default_model_id = resp.default_model_id().map(str::to_owned);
+        self.model_catalog = resp.items;
+        self.dirty = true;
+    }
+
+    /// Returns `true` when the inline `/` slash-command popup should render.
+    pub fn is_slash_popup_open(&self) -> bool {
+        self.focus == Focus::Composer
+            && !self.slash_dismissed
+            && !self.has_unconfirmed_chip()
+            && is_slash_candidate(self.composer.lines())
+    }
+
+    /// Returns matching slash commands for the current composer text.
+    pub fn slash_matches(&self) -> Vec<SlashCommand> {
+        if !self.is_slash_popup_open() {
+            return Vec::new();
+        }
+        let input = self.composer.lines().first().map_or("", String::as_str);
+        filtered_slash_commands(input, self.is_mission_chat)
     }
 
     pub(crate) fn alloc_chip_id(&mut self) -> u64 {
@@ -414,6 +499,7 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
             apply_key_action(state, key_action, &mut effects);
         }
         AttachAction::Paste(raw) => apply_paste(state, raw),
+        AttachAction::Mouse(mouse) => apply_mouse(state, mouse, &mut effects),
         AttachAction::MouseScrollUp(lines) => {
             if state.focus != Focus::Modal {
                 state.scroll_up(lines);
@@ -428,6 +514,9 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
         }
         AttachAction::FocusChanged(_) | AttachAction::Resize(_, _) => {
             state.dirty = true;
+        }
+        AttachAction::ModelsLoaded(resp) => {
+            state.apply_models_loaded(resp);
         }
         AttachAction::InitialLoaded {
             thread,
@@ -646,14 +735,36 @@ fn apply_key_action(state: &mut AttachState, action: KeyAction, effects: &mut Ve
         KeyAction::CycleDelivery => state.cycle_delivery(),
         KeyAction::ConfirmAttachChip => confirm_next_chip(state, effects),
         KeyAction::CancelOrEscape => handle_escape(state, effects),
-        KeyAction::ComposerNewline => state.composer.insert_newline(),
+        KeyAction::ComposerNewline => {
+            state.composer.insert_newline();
+            state.slash_dismissed = false;
+            state.slash_selected = 0;
+        }
         KeyAction::ComposerSubmit => {
             if !try_backslash_newline(&mut state.composer) {
-                submit_composer(state, effects);
+                if !state.slash_dismissed && is_slash_candidate(state.composer.lines()) {
+                    let line = state.composer.lines()[0].clone();
+                    match resolve_slash_submit(&line, state.slash_selected, state.is_mission_chat) {
+                        SlashSubmit::Execute { cmd, arg } => {
+                            reset_composer(&mut state.composer);
+                            state.slash_dismissed = false;
+                            state.slash_selected = 0;
+                            execute_slash_command(state, cmd, arg, effects);
+                        }
+                        SlashSubmit::Unknown(raw) => {
+                            state.status_toast = Some(format!(
+                                "Unknown command '{raw}' — Esc then Enter to send literally, or /help"
+                            ));
+                        }
+                        SlashSubmit::NotSlash => submit_composer(state, effects),
+                    }
+                } else {
+                    submit_composer(state, effects);
+                }
             }
         }
         KeyAction::ComposerInput(ev) => {
-            state.composer.input(ev);
+            handle_composer_input(state, ev, effects);
         }
         KeyAction::ModalUp => move_modal_selection(state, -1),
         KeyAction::ModalDown => move_modal_selection(state, 1),
@@ -664,7 +775,344 @@ fn apply_key_action(state: &mut AttachState, action: KeyAction, effects: &mut Ve
     state.dirty = true;
 }
 
-fn select_subagent_row(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
+pub(crate) fn reset_composer(composer: &mut TextArea<'static>) {
+    *composer = TextArea::default();
+    composer.set_cursor_line_style(Style::default());
+}
+
+fn set_composer_single_line(composer: &mut TextArea<'static>, text: String) {
+    let mut fresh = TextArea::from([text]);
+    fresh.set_cursor_line_style(Style::default());
+    fresh.move_cursor(CursorMove::End);
+    *composer = fresh;
+}
+
+fn handle_composer_input(state: &mut AttachState, ev: KeyEvent, _effects: &mut Vec<AttachEffect>) {
+    if state.is_slash_popup_open() {
+        let matches = state.slash_matches();
+        if !matches.is_empty() {
+            let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
+            let alt = ev.modifiers.contains(KeyModifiers::ALT);
+            match ev.code {
+                KeyCode::Up => {
+                    state.slash_selected = state.slash_selected.saturating_sub(1);
+                    return;
+                }
+                KeyCode::Down => {
+                    state.slash_selected = (state.slash_selected + 1).min(matches.len() - 1);
+                    return;
+                }
+                KeyCode::Char('p' | 'P') if ctrl && !alt => {
+                    state.slash_selected = state.slash_selected.saturating_sub(1);
+                    return;
+                }
+                KeyCode::Char('n' | 'N') if ctrl && !alt => {
+                    state.slash_selected = (state.slash_selected + 1).min(matches.len() - 1);
+                    return;
+                }
+                KeyCode::Tab if !ctrl && !alt => {
+                    let idx = state.slash_selected.min(matches.len() - 1);
+                    if let Some(&cmd) = matches.get(idx) {
+                        set_composer_single_line(&mut state.composer, cmd.completion_text());
+                        state.slash_selected = 0;
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let prev = state.composer.lines().to_vec();
+    state.composer.input(ev);
+    if !is_slash_candidate(state.composer.lines()) {
+        state.slash_dismissed = false;
+        state.slash_selected = 0;
+    } else if state.composer.lines() != prev.as_slice() {
+        state.slash_selected = 0;
+    }
+}
+
+pub(crate) fn apply_density_arg(
+    density: &mut UiDensity,
+    arg: Option<&str>,
+    toast: &mut Option<String>,
+) {
+    match arg.map(str::trim).filter(|s| !s.is_empty()) {
+        None => {
+            *density = density.toggle();
+            *toast = Some(format!("Density: {}", density.as_str()));
+        }
+        Some(val) if val.eq_ignore_ascii_case("comfortable") => {
+            *density = UiDensity::Comfortable;
+            *toast = Some("Density: comfortable".to_owned());
+        }
+        Some(val) if val.eq_ignore_ascii_case("compact") => {
+            *density = UiDensity::Compact;
+            *toast = Some("Density: compact".to_owned());
+        }
+        Some(_) => {
+            *toast = Some("Usage: /density [comfortable|compact]".to_owned());
+        }
+    }
+}
+
+pub(crate) fn apply_images_arg(
+    mode: &mut ImageMode,
+    arg: Option<&str>,
+    toast: &mut Option<String>,
+) {
+    match arg.map(str::trim).filter(|s| !s.is_empty()) {
+        None => {
+            *mode = mode.cycle();
+            *toast = Some(format!("Images: {}", mode.label()));
+        }
+        Some(val) if val.eq_ignore_ascii_case("auto") => {
+            *mode = ImageMode::Auto;
+            *toast = Some("Images: auto".to_owned());
+        }
+        Some(val) if val.eq_ignore_ascii_case("kitty") => {
+            *mode = ImageMode::Kitty;
+            *toast = Some("Images: kitty".to_owned());
+        }
+        Some(val) if val.eq_ignore_ascii_case("halfblocks") => {
+            *mode = ImageMode::Halfblocks;
+            *toast = Some("Images: halfblocks".to_owned());
+        }
+        Some(val) if val.eq_ignore_ascii_case("off") => {
+            *mode = ImageMode::Off;
+            *toast = Some("Images: off".to_owned());
+        }
+        Some(_) => {
+            *toast = Some("Usage: /images [auto|kitty|halfblocks|off]".to_owned());
+        }
+    }
+}
+
+pub(crate) fn apply_delivery_arg(
+    delivery: &mut DeliveryMode,
+    arg: Option<&str>,
+    toast: &mut Option<String>,
+) {
+    match arg.map(str::trim).filter(|s| !s.is_empty()) {
+        None => {
+            *delivery = match delivery {
+                DeliveryMode::Steer => DeliveryMode::Interrupt,
+                DeliveryMode::Interrupt => DeliveryMode::Queue,
+                DeliveryMode::Queue | DeliveryMode::Unknown(_) => DeliveryMode::Steer,
+            };
+            *toast = Some(format!("Delivery mode: {}", delivery_label(delivery)));
+        }
+        Some(val) if val.eq_ignore_ascii_case("steer") => {
+            *delivery = DeliveryMode::Steer;
+            *toast = Some("Delivery mode: steer".to_owned());
+        }
+        Some(val) if val.eq_ignore_ascii_case("interrupt") => {
+            *delivery = DeliveryMode::Interrupt;
+            *toast = Some("Delivery mode: interrupt".to_owned());
+        }
+        Some(val) if val.eq_ignore_ascii_case("queue") => {
+            *delivery = DeliveryMode::Queue;
+            *toast = Some("Delivery mode: queue".to_owned());
+        }
+        Some(_) => {
+            *toast = Some("Usage: /delivery [steer|interrupt|queue]".to_owned());
+        }
+    }
+}
+
+fn execute_slash_command(
+    state: &mut AttachState,
+    cmd: SlashCommand,
+    arg: Option<String>,
+    effects: &mut Vec<AttachEffect>,
+) {
+    if state.is_mission_chat {
+        effects.push(AttachEffect::MissionSlash { cmd, arg });
+        return;
+    }
+
+    match cmd {
+        SlashCommand::Model => {
+            state.open_modal(
+                ModalKind::ModelPicker {
+                    query: arg.unwrap_or_default(),
+                    selected: 0,
+                },
+                effects,
+            );
+        }
+        SlashCommand::Compact => state.toggle_density(),
+        SlashCommand::Density => {
+            apply_density_arg(&mut state.density, arg.as_deref(), &mut state.status_toast);
+        }
+        SlashCommand::Images => {
+            apply_images_arg(
+                &mut state.image_mode,
+                arg.as_deref(),
+                &mut state.status_toast,
+            );
+        }
+        SlashCommand::Delivery => {
+            apply_delivery_arg(&mut state.delivery, arg.as_deref(), &mut state.status_toast);
+        }
+        SlashCommand::Subagents => state.apply_key_action(KeyAction::ToggleSubagents, effects),
+        SlashCommand::Tools => state.apply_key_action(KeyAction::ToggleToolCalls, effects),
+        SlashCommand::Digest
+        | SlashCommand::Captains
+        | SlashCommand::Inbox
+        | SlashCommand::Overview => {
+            state.status_toast =
+                Some("This command is available in `capy tui` Mission Control".to_owned());
+        }
+        SlashCommand::Refresh => state.apply_key_action(KeyAction::Refresh, effects),
+        SlashCommand::Interrupt => {
+            state.status_toast = Some("Requesting interrupt…".to_owned());
+            effects.push(AttachEffect::InterruptThread);
+        }
+        SlashCommand::Open => state.apply_key_action(KeyAction::OpenExternalUrl, effects),
+        SlashCommand::Mouse => state.apply_key_action(KeyAction::ToggleMouseCapture, effects),
+        SlashCommand::Help => state.open_modal(ModalKind::Help, effects),
+        SlashCommand::Quit => state.should_quit = true,
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn apply_mouse(state: &mut AttachState, mouse: MouseEvent, effects: &mut Vec<AttachEffect>) {
+    let col = mouse.column;
+    let row = mouse.row;
+
+    match mouse.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            if state.modal.is_some() {
+                if let Some(&(_, item_idx)) = state
+                    .layout
+                    .modal_rows
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, col, row))
+                {
+                    if let Some(
+                        ModalKind::CommandPalette { selected, .. }
+                        | ModalKind::ModelPicker { selected, .. },
+                    ) = &mut state.modal
+                    {
+                        *selected = item_idx;
+                    }
+                    confirm_modal(state, effects);
+                } else if !rect_contains(state.layout.modal_area, col, row) {
+                    state.close_modal(effects);
+                }
+                state.dirty = true;
+                return;
+            }
+
+            if state.is_slash_popup_open() {
+                if let Some(&(_, match_idx)) = state
+                    .layout
+                    .slash_rows
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, col, row))
+                {
+                    let matches = state.slash_matches();
+                    if let Some(&cmd) = matches.get(match_idx) {
+                        reset_composer(&mut state.composer);
+                        state.slash_dismissed = false;
+                        state.slash_selected = 0;
+                        execute_slash_command(state, cmd, None, effects);
+                        state.dirty = true;
+                    }
+                    return;
+                }
+                if rect_contains(state.layout.slash_popup_area, col, row) {
+                    return;
+                }
+            }
+
+            if state.subagents_open
+                && let Some(&(_, row_idx)) = state
+                    .layout
+                    .subagent_rows
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, col, row))
+            {
+                state.subagent_cursor = row_idx;
+                select_subagent_row(state, effects);
+                state.dirty = true;
+                return;
+            }
+
+            if state.subagents_open && rect_contains(state.layout.subagents_area, col, row) {
+                state.focus = Focus::Subagents;
+                state.dirty = true;
+                return;
+            }
+
+            if rect_contains(state.layout.composer_area, col, row) {
+                state.focus = Focus::Composer;
+                state.dirty = true;
+                return;
+            }
+
+            if rect_contains(state.layout.transcript_area, col, row) {
+                state.focus = Focus::Transcript;
+                state.dirty = true;
+            }
+        }
+        MouseEventKind::ScrollUp => {
+            if state.modal.is_some() {
+                if rect_contains(state.layout.modal_area, col, row) {
+                    move_modal_selection(state, -1);
+                    state.dirty = true;
+                }
+                return;
+            }
+            if state.is_slash_popup_open() && rect_contains(state.layout.slash_popup_area, col, row)
+            {
+                state.slash_selected = state.slash_selected.saturating_sub(1);
+                state.dirty = true;
+                return;
+            }
+            if state.subagents_open && rect_contains(state.layout.subagents_area, col, row) {
+                state.subagent_cursor = state.subagent_cursor.saturating_sub(1);
+                state.dirty = true;
+                return;
+            }
+            state.scroll_up(3);
+            state.dirty = true;
+        }
+        MouseEventKind::ScrollDown => {
+            if state.modal.is_some() {
+                if rect_contains(state.layout.modal_area, col, row) {
+                    move_modal_selection(state, 1);
+                    state.dirty = true;
+                }
+                return;
+            }
+            if state.is_slash_popup_open() && rect_contains(state.layout.slash_popup_area, col, row)
+            {
+                let count = state.slash_matches().len();
+                if count > 0 {
+                    state.slash_selected = (state.slash_selected + 1).min(count - 1);
+                    state.dirty = true;
+                }
+                return;
+            }
+            if state.subagents_open && rect_contains(state.layout.subagents_area, col, row) {
+                let max_idx = state.subagents.len();
+                if state.subagent_cursor < max_idx {
+                    state.subagent_cursor += 1;
+                    state.dirty = true;
+                }
+                return;
+            }
+            state.scroll_down(3);
+            state.dirty = true;
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn select_subagent_row(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
     if state.subagent_cursor == 0 {
         if state.focused_subagent_id.take().is_some() {
             state.subagent_reducer = None;
@@ -688,7 +1136,10 @@ fn handle_escape(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
     match state.focus {
         Focus::Modal => state.close_modal(effects),
         Focus::Composer => {
-            if !cancel_unconfirmed_chip(state) {
+            if state.is_slash_popup_open() {
+                state.slash_dismissed = true;
+                state.slash_selected = 0;
+            } else if !cancel_unconfirmed_chip(state) {
                 state.focus = Focus::Transcript;
             }
         }
@@ -758,8 +1209,9 @@ fn submit_composer(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
     }
 
     let was_conversation_ask = state.is_conversation_ask();
-    state.composer = TextArea::default();
-    state.composer.set_cursor_line_style(Style::default());
+    reset_composer(&mut state.composer);
+    state.slash_dismissed = false;
+    state.slash_selected = 0;
     state
         .pending_chips
         .retain(|c| c.status == AttachChipStatus::Unconfirmed);

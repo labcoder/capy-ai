@@ -4,6 +4,7 @@ pub mod captains;
 pub mod files;
 pub mod issues;
 pub mod messages;
+pub mod models;
 pub mod projects;
 pub mod reviews;
 pub mod subagents;

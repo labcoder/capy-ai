@@ -1122,3 +1122,86 @@ fn usage_formats_report_series_and_usd_balance_honestly() {
     );
     assert_eq!(bad_combo.status.code(), Some(2));
 }
+
+#[test]
+fn models_ls_json_search_quiet_and_tsv() {
+    let dir = TempDir::new("models-ls");
+    let models_json = r#"{
+        "items": [
+            {
+                "id": "anthropic/claude-sonnet-4-6",
+                "name": "Claude Sonnet 4.6",
+                "billing": "Claude Sub",
+                "route": "member_seat",
+                "reasoningModes": ["low", "medium", "high"],
+                "fast": false,
+                "pro": true,
+                "ultrafast": false
+            },
+            {
+                "id": "google/gemini-4-hydrogen",
+                "name": "Gemini 4 Hydrogen",
+                "billing": "Capy API",
+                "route": "capy",
+                "reasoningModes": ["minimal", "low", "high"],
+                "fast": true,
+                "pro": false,
+                "ultrafast": false
+            }
+        ],
+        "default": {
+            "modelId": "anthropic/claude-sonnet-4-6",
+            "source": "personal",
+            "skipped": []
+        }
+    }"#;
+
+    let server = MockServer::start(vec![
+        StubResponse::json(200, models_json),
+        StubResponse::json(200, models_json),
+        StubResponse::json(200, models_json),
+        StubResponse::json(200, models_json),
+    ]);
+    let env = [
+        ("CAPY_API_KEY", "capy_test_models"),
+        ("CAPY_API_BASE_URL", server.base_url.as_str()),
+    ];
+
+    let json_out = run_capy(&dir.config_path(), &["models", "ls", "--json"], &env);
+    assert_eq!(json_out.status.code(), Some(0));
+    let parsed: Value = serde_json::from_slice(&json_out.stdout).expect("parse models json");
+    assert_eq!(parsed["items"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        parsed["default"]["modelId"].as_str(),
+        Some("anthropic/claude-sonnet-4-6")
+    );
+
+    let search_out = run_capy(
+        &dir.config_path(),
+        &["models", "ls", "--search", "hydrogen", "--json"],
+        &env,
+    );
+    assert_eq!(search_out.status.code(), Some(0));
+    let filtered: Value = serde_json::from_slice(&search_out.stdout).expect("parse search json");
+    assert_eq!(filtered["items"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        filtered["items"][0]["id"].as_str(),
+        Some("google/gemini-4-hydrogen")
+    );
+
+    let quiet_out = run_capy(&dir.config_path(), &["models", "ls", "-q"], &env);
+    assert_eq!(quiet_out.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&quiet_out.stdout),
+        "anthropic/claude-sonnet-4-6
+google/gemini-4-hydrogen
+"
+    );
+
+    let tsv_out = run_capy(&dir.config_path(), &["models", "ls"], &env);
+    assert_eq!(tsv_out.status.code(), Some(0));
+    let tsv = String::from_utf8_lossy(&tsv_out.stdout);
+    assert!(
+        tsv.contains("google/gemini-4-hydrogen	Gemini 4 Hydrogen	Capy API	capy	minimal, low, high")
+    );
+}

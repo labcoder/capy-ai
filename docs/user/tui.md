@@ -148,9 +148,50 @@ or Inbox inline reply), printable keys (`1`, `2`, `3`, `d`, `s`, `r`, `j`, `k`, 
 | `Enter` | `Enter` | Send message (or confirm a pending paste attachment chip) |
 | `Ctrl+J` | `\ + Enter` / `Shift+Enter` / `Alt+Enter` | Insert newline (trailing `\` + `Enter` strips `\` and adds a newline in any terminal) |
 | `Alt+D` | `F2` | Cycle delivery mode (`steer` → `interrupt` → `queue`) |
-| `Alt+M` | `F3` | Open Model Picker (filter known models or type a custom model ID) |
+| `/` | `/` | Open inline slash-command typeahead popup (single-line composer) |
+| `Alt+M` | `F3` | Open live Model Picker (all available models + billing & fuzzy search) |
 | `Alt+X` | `--no-mouse` | Toggle mouse capture |
-| `Esc` | `Esc` | Cancel pending attachment chip (pasting raw path text), or leave Composer |
+| `Esc` | `Esc` | Dismiss slash popup, cancel attach chip, or leave Composer |
+
+## Live Model Picker (`GET /models`)
+
+Both `capy tui` and `capy attach` fetch `GET /models` asynchronously on startup (falling back cleanly to built-in defaults when offline):
+
+- Open with `Alt+M`, `F3`, or `/model [query]`.
+- Fuzzy-filter across both **model ID** and **display name**, with a scrollable viewport, active-model indicator (`●`), default marker, and billing route badge (`[Claude Sub]`, `[Codex plan]`, `[Capy API]`, etc.).
+- Typing an unlisted string still lets you select a custom model ID.
+
+## Inline `/` slash commands
+
+When the chat composer is focused and its single-line input starts with `/`, a floating typeahead popup appears directly above the composer (automatically hiding any overlapping Kitty Graphics previews behind it):
+
+- **Navigate & complete:** `↑` / `↓` (or `Ctrl+P` / `Ctrl+N`) moves the highlight; `Tab` completes the command (adding a trailing space if it takes arguments); `Enter` executes immediately and clears the composer; `Esc` dismisses the popup while staying in the composer (press `Esc` then `Enter` to send an unknown `/foo` literally, or start with `//`).
+
+| Command | Action |
+| --- | --- |
+| `/model [query]` | Open Model Picker (pre-filtered when `query` is provided) |
+| `/compact` | Toggle `comfortable` / `compact` UI density |
+| `/density [comfortable\|compact]` | Set or toggle UI density |
+| `/images [auto\|kitty\|halfblocks\|off]` | Cycle or set inline image mode |
+| `/delivery [steer\|interrupt\|queue]` | Cycle or set delivery mode |
+| `/subagents` | Toggle Subagents drawer |
+| `/tools` | Toggle expanded tool-call details |
+| `/digest` | Toggle Captain Digest inspector (`capy tui`) |
+| `/captains`, `/inbox`, `/overview` | Switch Mission Control view (`capy tui`) |
+| `/refresh` | Refresh thread / snapshot |
+| `/interrupt` | Interrupt active run |
+| `/open` | Open thread URL in browser |
+| `/mouse` | Toggle SGR mouse capture |
+| `/help` | Show keyboard & slash-command help |
+| `/quit` *(alias `/exit`)* | Exit cleanly |
+
+## Mouse clicks & wheel routing
+
+Unless `--no-mouse` (or `Alt+X`) releases SGR mouse capture for native copy:
+
+- **`capy tui`:** click top view tabs (`[1]`, `[2]`, `[3]`) to switch views; click any sidebar Captain or crew thread row to open it immediately (click a Captain's `▸`/`▾` glyph or an already-selected Captain to toggle expand/collapse); click Inbox rows, inline reply box, Transcript, Composer, Subagents, or open Modal / Slash rows directly.
+- **`capy attach`:** click Transcript, Composer, Subagent drawer rows, or Modal / Slash rows directly.
+- **Wheel scrolling:** routes to whichever pane your cursor hovers over (Sidebar tree, Digest inspector, Inbox list, Subagents drawer, open Modal/Slash popup, Overview, or Transcript).
 
 ## Density & visual layout
 

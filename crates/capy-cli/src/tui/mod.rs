@@ -9,6 +9,7 @@ pub mod osc_backend;
 pub mod osc_sync;
 pub mod paste;
 pub mod runner;
+pub mod slash;
 pub mod state;
 pub mod stream_worker;
 pub mod theme;
