@@ -5,6 +5,7 @@ pub mod common;
 pub mod file;
 pub mod issue;
 pub mod message;
+pub mod model;
 pub mod project;
 pub mod review;
 pub mod subagent;
@@ -35,6 +36,7 @@ pub use message::{
     MessageAttachmentFile, MessageDriveReference, MessagePage, MessageSender,
     MessageSenderRelation, MessageSource, SendMessageRequest, ToolCallSummary,
 };
+pub use model::{ModelEntry, ModelListResponse, ModelRoute};
 pub use project::{Project, ProjectRepo, ProjectRepoMode};
 pub use review::{
     AnchorSide, FindingCategory, FindingConfidence, FindingKind, FindingSeverity, FindingState,
