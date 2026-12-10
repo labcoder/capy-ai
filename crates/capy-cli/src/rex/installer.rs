@@ -2,7 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, IsTerminal as _, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::Serialize;
@@ -19,9 +19,53 @@ pub const INIT_BLOCK_BODY: &str = r#"require("capy").setup()"#;
 /// End marker for the managed block in Rex's `init.lua`.
 pub const INIT_BLOCK_END: &str = "-- <<< capy-ai <<<";
 
-/// Returns the exact 3-line managed block inserted into `init.lua`.
+/// Returns the bare 3-line managed block (no pinned `capy_bin`).
 pub fn managed_init_block() -> String {
-    format!("{INIT_BLOCK_START}\n{INIT_BLOCK_BODY}\n{INIT_BLOCK_END}")
+    managed_init_block_for(None)
+}
+
+/// Returns the 3-line managed block, pinning the resolved `capy` binary path when known so
+/// Rex Servers hosted under minimal-`PATH` supervisors (e.g. macOS `launchd`) still find it.
+pub fn managed_init_block_for(capy_bin: Option<&Path>) -> String {
+    let body = match capy_bin {
+        None => INIT_BLOCK_BODY.to_owned(),
+        Some(bin) => format!(
+            "require(\"capy\").setup({{ capy_bin = \"{}\" }})",
+            lua_escape(&bin.display().to_string())
+        ),
+    };
+    format!("{INIT_BLOCK_START}\n{body}\n{INIT_BLOCK_END}")
+}
+
+/// Resolves the `capy` binary to pin into `init.lua`: prefers the one on `PATH` (stable
+/// symlink paths like `/opt/homebrew/bin/capy` survive upgrades), falling back to the
+/// running executable only when its file stem is `capy` (never a test-harness binary).
+pub fn resolve_capy_bin() -> Option<PathBuf> {
+    if let Some(found) = find_executable_in_path("capy") {
+        return Some(found);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let stem = exe.file_stem()?.to_str()?;
+    if stem.eq_ignore_ascii_case("capy") {
+        Some(exe)
+    } else {
+        None
+    }
+}
+
+/// Escapes a path for a Lua double-quoted string.
+fn lua_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Options controlling `capy rex install`.
@@ -130,13 +174,20 @@ pub fn install(paths: &RexPaths, opts: InstallOptions) -> Result<InstallReport, 
     let stdin = io::stdin();
     let is_tty = stdin.is_terminal();
     let mut lock = stdin.lock();
-    install_with_io(paths, opts, is_tty, &mut lock)
+    install_with_io(
+        paths,
+        opts,
+        resolve_capy_bin().as_deref(),
+        is_tty,
+        &mut lock,
+    )
 }
 
 /// Pure-I/O entry point for testing TTY/non-TTY confirmation flows.
 pub fn install_with_io<R: BufRead>(
     paths: &RexPaths,
     opts: InstallOptions,
+    capy_bin: Option<&Path>,
     is_tty: bool,
     reader: &mut R,
 ) -> Result<InstallReport, CliError> {
@@ -170,7 +221,8 @@ pub fn install_with_io<R: BufRead>(
     } else {
         None
     };
-    let (new_init, init_action) = upsert_managed_block(init_existing.as_deref())?;
+    let managed_block = managed_init_block_for(capy_bin);
+    let (new_init, init_action) = upsert_managed_block(init_existing.as_deref(), capy_bin)?;
 
     let mut report = InstallReport {
         config_dir: paths.config_dir.display().to_string(),
@@ -194,7 +246,14 @@ pub fn install_with_io<R: BufRead>(
     }
 
     if any_changes && !opts.yes {
-        let confirmed = prompt_confirm_install(paths, capy_action, init_action, is_tty, reader)?;
+        let confirmed = prompt_confirm_install(
+            paths,
+            capy_action,
+            init_action,
+            &managed_block,
+            is_tty,
+            reader,
+        )?;
         if !confirmed {
             report.aborted = true;
             return Ok(report);
@@ -352,8 +411,11 @@ pub fn has_managed_block(init_content: &str) -> bool {
 }
 
 /// Inserts or updates the managed block inside `init.lua` without disturbing user lines.
-pub fn upsert_managed_block(existing: Option<&str>) -> Result<(String, FileAction), CliError> {
-    let block = managed_init_block();
+pub fn upsert_managed_block(
+    existing: Option<&str>,
+    capy_bin: Option<&Path>,
+) -> Result<(String, FileAction), CliError> {
+    let block = managed_init_block_for(capy_bin);
     let Some(content) = existing else {
         return Ok((format!("{block}\n"), FileAction::Created));
     };
@@ -509,6 +571,7 @@ fn prompt_confirm_install<R: BufRead>(
     paths: &RexPaths,
     capy_action: FileAction,
     init_action: FileAction,
+    managed_block: &str,
     is_tty: bool,
     reader: &mut R,
 ) -> Result<bool, CliError> {
@@ -539,9 +602,9 @@ fn prompt_confirm_install<R: BufRead>(
             init_action.as_str(),
             paths.init_lua.display()
         )?;
-        writeln!(err_lock, "    {INIT_BLOCK_START}")?;
-        writeln!(err_lock, "    {INIT_BLOCK_BODY}")?;
-        writeln!(err_lock, "    {INIT_BLOCK_END}")?;
+        for line in managed_block.lines() {
+            writeln!(err_lock, "    {line}")?;
+        }
     }
     write!(err_lock, "Proceed? [Y/n] ")?;
     err_lock.flush()?;
@@ -679,11 +742,11 @@ mod tests {
     #[test]
     fn managed_block_round_trip_preserves_surrounding_lines() {
         let initial = "-- top comment\nrex.bind(\"cmd+d\", \"pane.split\")\n";
-        let (installed, action1) = upsert_managed_block(Some(initial)).unwrap();
+        let (installed, action1) = upsert_managed_block(Some(initial), None).unwrap();
         assert_eq!(action1, FileAction::Updated);
         assert!(has_managed_block(&installed));
 
-        let (reinstalled, action2) = upsert_managed_block(Some(&installed)).unwrap();
+        let (reinstalled, action2) = upsert_managed_block(Some(&installed), None).unwrap();
         assert_eq!(action2, FileAction::Unchanged);
         assert_eq!(reinstalled, installed);
 
@@ -691,7 +754,7 @@ mod tests {
             "{installed}-- bottom comment
 "
         );
-        let (reinstalled2, action3) = upsert_managed_block(Some(&with_bottom)).unwrap();
+        let (reinstalled2, action3) = upsert_managed_block(Some(&with_bottom), None).unwrap();
         assert_eq!(action3, FileAction::Unchanged);
         assert_eq!(reinstalled2, with_bottom);
 
@@ -703,11 +766,44 @@ mod tests {
     }
 
     #[test]
+    fn managed_block_pins_capy_bin_with_lua_escaping() {
+        assert_eq!(
+            managed_init_block_for(Some(Path::new("/opt/homebrew/bin/capy"))),
+            "-- >>> capy-ai (managed by `capy rex install`) >>>\nrequire(\"capy\").setup({ capy_bin = \"/opt/homebrew/bin/capy\" })\n-- <<< capy-ai <<<"
+        );
+        assert_eq!(
+            managed_init_block_for(Some(Path::new(r"C:\Users\alice\.cargo\bin\capy.exe"))),
+            "-- >>> capy-ai (managed by `capy rex install`) >>>\nrequire(\"capy\").setup({ capy_bin = \"C:\\\\Users\\\\alice\\\\.cargo\\\\bin\\\\capy.exe\" })\n-- <<< capy-ai <<<"
+        );
+        assert_eq!(
+            managed_init_block_for(Some(Path::new("/home/my user/.cargo/bin/ca\"py\n"))),
+            "-- >>> capy-ai (managed by `capy rex install`) >>>\nrequire(\"capy\").setup({ capy_bin = \"/home/my user/.cargo/bin/ca\\\"py\\n\" })\n-- <<< capy-ai <<<"
+        );
+    }
+
+    #[test]
+    fn upsert_upgrades_bare_block_to_capy_bin_block_idempotently() {
+        let before = "-- user header\n-- >>> capy-ai (managed by `capy rex install`) >>>\nrequire(\"capy\").setup()\n-- <<< capy-ai <<<\n-- user footer\n";
+        let bin = Path::new("/Users/alice/.cargo/bin/capy");
+
+        let (upgraded, action1) = upsert_managed_block(Some(before), Some(bin)).unwrap();
+        assert_eq!(action1, FileAction::Updated);
+        assert_eq!(
+            upgraded,
+            "-- user header\n-- >>> capy-ai (managed by `capy rex install`) >>>\nrequire(\"capy\").setup({ capy_bin = \"/Users/alice/.cargo/bin/capy\" })\n-- <<< capy-ai <<<\n-- user footer\n"
+        );
+
+        let (again, action2) = upsert_managed_block(Some(&upgraded), Some(bin)).unwrap();
+        assert_eq!(action2, FileAction::Unchanged);
+        assert_eq!(again, upgraded);
+    }
+
+    #[test]
     fn non_tty_without_yes_returns_usage_exit_code() {
         let dir = std::env::temp_dir().join(format!("capy-rex-unit-{}", uuid::Uuid::new_v4()));
         let paths = RexPaths::resolve_with_env(Some(&dir), |_| None).unwrap();
         let mut empty = Cursor::new(b"");
-        let err = install_with_io(&paths, InstallOptions::default(), false, &mut empty)
+        let err = install_with_io(&paths, InstallOptions::default(), None, false, &mut empty)
             .expect_err("non-TTY without --yes must fail");
         assert_eq!(err.exit_code(), crate::exit::ExitCode::Usage);
         assert!(!dir.exists());

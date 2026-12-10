@@ -60,10 +60,19 @@ fn fresh_install_and_idempotent_reinstall() {
     assert!(init_lua.is_file());
 
     let init_text = fs::read_to_string(&init_lua).expect("read init.lua");
+    let lines: Vec<&str> = init_text.lines().collect();
+    assert_eq!(lines.len(), 3, "init.lua: {init_text}");
     assert_eq!(
-        init_text,
-        "-- >>> capy-ai (managed by `capy rex install`) >>>\nrequire(\"capy\").setup()\n-- <<< capy-ai <<<\n"
+        lines[0],
+        "-- >>> capy-ai (managed by `capy rex install`) >>>"
     );
+    assert!(
+        lines[1].starts_with("require(\"capy\").setup({ capy_bin = \"")
+            && lines[1].ends_with("\" })"),
+        "managed setup must pin the resolved capy binary: {}",
+        lines[1]
+    );
+    assert_eq!(lines[2], "-- <<< capy-ai <<<");
 
     // Reinstall is idempotent and does not duplicate markers.
     let second = run_capy(
@@ -94,14 +103,25 @@ fn user_lines_above_and_below_survive_install_reinstall_and_uninstall_verbatim()
     );
     fs::write(&init_lua, &initial).expect("seed init.lua");
 
-    // Install + reinstall should preserve surrounding lines verbatim.
+    // Install upgrades the bare managed block to the pinned `capy_bin` form,
+    // preserving surrounding user lines verbatim.
     let install1 = run_capy(&["rex", "install", "--yes", "--path", path_str], &[]);
     assert_eq!(install1.status.code(), Some(0));
-    assert_eq!(fs::read_to_string(&init_lua).unwrap(), initial);
+    let upgraded = fs::read_to_string(&init_lua).unwrap();
+    assert!(
+        upgraded.starts_with(above),
+        "user lines above were disturbed"
+    );
+    assert!(upgraded.ends_with(below), "user lines below were disturbed");
+    assert!(
+        upgraded.contains("require(\"capy\").setup({ capy_bin = \""),
+        "managed block must pin capy_bin after upgrade"
+    );
 
+    // Reinstall keeps the upgraded block and user lines verbatim.
     let install2 = run_capy(&["rex", "install", "--yes", "--path", path_str], &[]);
     assert_eq!(install2.status.code(), Some(0));
-    assert_eq!(fs::read_to_string(&init_lua).unwrap(), initial);
+    assert_eq!(fs::read_to_string(&init_lua).unwrap(), upgraded);
 
     // Uninstall strips only the managed block, leaving user lines above & below verbatim.
     let uninstall = run_capy(&["rex", "uninstall", "--yes", "--path", path_str], &[]);

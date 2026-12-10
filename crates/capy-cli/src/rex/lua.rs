@@ -327,8 +327,9 @@ function M.setup(opts)
   end
 
   if opts.resume_rules ~= false and rex.set ~= nil and rex.match ~= nil and rex.match.id ~= nil then
+    local resume_cmd = capy_bin == "capy" and "capy" or { "capy", capy_bin }
     rex.set("resume.trust.capy_attach", {
-      command = { "capy", "attach", rex.match.id },
+      command = { resume_cmd, "attach", rex.match.id },
       flags = {
         ["--subagents"] = "keep",
         ["--reduced-motion"] = "keep",
@@ -338,7 +339,7 @@ function M.setup(opts)
       },
     })
     rex.set("resume.trust.capy_tui", {
-      command = { "capy", "tui" },
+      command = { resume_cmd, "tui" },
       flags = {
         ["--project"] = { "keep", values = 1 },
         ["--reduced-motion"] = "keep",
@@ -530,6 +531,9 @@ return {}
             "rex.bind ~= nil",
             "rex.bind(hud_key, \"capy_hud\")",
             "rex.set ~= nil and rex.match ~= nil and rex.match.id ~= nil",
+            "local resume_cmd = capy_bin == \"capy\" and \"capy\" or { \"capy\", capy_bin }",
+            "command = { resume_cmd, \"attach\", rex.match.id }",
+            "command = { resume_cmd, \"tui\" }",
             r#"rex.set("resume.trust.capy_attach""#,
             r#"rex.set("resume.trust.capy_tui""#,
             "rex.match.id",
