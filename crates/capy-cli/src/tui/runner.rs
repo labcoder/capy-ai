@@ -20,6 +20,9 @@ use crate::output::OutputConfig;
 use crate::term::guard::{TerminalGuard, TerminalGuardOptions};
 use crate::term::osc7501::{OwnershipMode, StatusTracker};
 use crate::tui::AttachParams;
+use crate::tui::images::{
+    ImageConfig, ImageLoadRequest, ImageStatus, MAX_IMAGE_BYTES, decode_image_bytes,
+};
 use crate::tui::motion::MotionController;
 use crate::tui::osc_backend::{Osc8Backend, SYNC_UPDATE_BEGIN, SYNC_UPDATE_END, flush_links};
 use crate::tui::osc_sync::{
@@ -97,7 +100,9 @@ pub async fn run_attach(params: AttachParams, out: OutputConfig) -> Result<ExitC
     let theme = Theme::new(out.color, out.caps.color);
     let mut motion = MotionController::new(reduced_motion);
     let mut status_tracker = StatusTracker::new(OwnershipMode::Attach, osc_policy);
-    let mut state = AttachState::new(&canonical_id, params.subagents, !params.no_mouse);
+    let image_config = ImageConfig::from_caps(out.caps, osc_policy);
+    let mut state = AttachState::new(&canonical_id, params.subagents, !params.no_mouse)
+        .with_image_settings(params.images, image_config);
 
     let init_effects = reduce(
         &mut state,
@@ -168,7 +173,7 @@ async fn run_event_loop(
     term_rx: &mut mpsc::UnboundedReceiver<Event>,
     last_frame_at: &mut Instant,
 ) -> Result<(), CliError> {
-    draw_frame(terminal, state, theme, ctx.motion, last_frame_at)?;
+    draw_frame(terminal, state, theme, ctx, last_frame_at)?;
 
     while !state.should_quit {
         let tick_delay = ctx.motion.next_tick();
@@ -205,7 +210,7 @@ async fn run_event_loop(
             break;
         }
         if state.dirty || motion_ticked {
-            draw_frame(terminal, state, theme, ctx.motion, last_frame_at)?;
+            draw_frame(terminal, state, theme, ctx, last_frame_at)?;
         }
     }
 
@@ -242,7 +247,7 @@ fn draw_frame(
     terminal: &mut Terminal<Osc8Backend<CrosstermBackend<io::Stdout>>>,
     state: &mut AttachState,
     theme: Theme,
-    motion: &mut MotionController,
+    ctx: &mut RuntimeContext<'_>,
     last_frame_at: &mut Instant,
 ) -> Result<(), CliError> {
     let now = Instant::now();
@@ -254,8 +259,13 @@ fn draw_frame(
     let mut frame_regions = widgets::FrameRegions::default();
     terminal
         .draw(|frame| {
-            let regions = widgets::render(frame, state, theme, motion);
-            motion.apply(elapsed, frame.buffer_mut(), &regions.motion, &[]);
+            let regions = widgets::render(frame, state, theme, ctx.motion);
+            ctx.motion.apply(
+                elapsed,
+                frame.buffer_mut(),
+                &regions.motion,
+                &regions.excluded_rects,
+            );
             frame_regions = regions;
         })
         .map_err(CliError::Io)?;
@@ -282,7 +292,76 @@ fn draw_frame(
         state.scroll_offset = state.scroll_offset.min(state.last_max_scroll);
     }
     state.dirty = false;
+    spawn_image_downloads(
+        ctx.client,
+        state,
+        &frame_regions.image_requests,
+        ctx.action_tx,
+    );
     Ok(())
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn spawn_image_downloads(
+    client: &CapyClient,
+    state: &mut AttachState,
+    requests: &[ImageLoadRequest],
+    tx: &mpsc::UnboundedSender<AttachAction>,
+) {
+    for req in requests {
+        if !matches!(state.image_cache.status(&req.file_id), ImageStatus::Idle) {
+            continue;
+        }
+        if req.size_bytes.is_finite() && req.size_bytes > MAX_IMAGE_BYTES as f64 {
+            state.image_cache.mark_too_large(req.file_id.clone());
+            state.dirty = true;
+            continue;
+        }
+        state.image_cache.mark_loading(req.file_id.clone());
+        state.dirty = true;
+
+        let client = client.clone();
+        let thread_id = state.thread_id.clone();
+        let file_id = req.file_id.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            match client
+                .download_file(&thread_id, &file_id, MAX_IMAGE_BYTES)
+                .await
+            {
+                Ok(bytes) => {
+                    let decoded =
+                        tokio::task::spawn_blocking(move || decode_image_bytes(&bytes)).await;
+                    match decoded {
+                        Ok(Ok(img)) => {
+                            let _ = tx.send(AttachAction::ImageLoaded {
+                                file_id,
+                                image: Arc::new(img),
+                            });
+                        }
+                        Ok(Err(error)) => {
+                            let _ = tx.send(AttachAction::ImageFailed { file_id, error });
+                        }
+                        Err(join_err) => {
+                            let _ = tx.send(AttachAction::ImageFailed {
+                                file_id,
+                                error: format!("decode task failed: {join_err}"),
+                            });
+                        }
+                    }
+                }
+                Err(capy_api::ApiError::FileTooLarge { .. }) => {
+                    let _ = tx.send(AttachAction::ImageTooLarge { file_id });
+                }
+                Err(err) => {
+                    let _ = tx.send(AttachAction::ImageFailed {
+                        file_id,
+                        error: err.to_string(),
+                    });
+                }
+            }
+        });
+    }
 }
 
 fn execute_effects(effects: Vec<AttachEffect>, state: &AttachState, ctx: &mut RuntimeContext<'_>) {

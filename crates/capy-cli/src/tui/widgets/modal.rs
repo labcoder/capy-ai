@@ -15,7 +15,7 @@ pub fn render(
     modal: &ModalKind,
     theme: Theme,
 ) -> Rect {
-    let rect = centered_modal_rect(area, modal);
+    let rect = modal_rect(area, modal);
     frame.render_widget(Clear, rect);
 
     match modal {
@@ -33,11 +33,11 @@ pub fn render(
     rect
 }
 
-fn centered_modal_rect(area: Rect, modal: &ModalKind) -> Rect {
+pub(crate) fn modal_rect(area: Rect, modal: &ModalKind) -> Rect {
     let (target_w, target_h) = match modal {
-        ModalKind::CommandPalette { .. } => (62, 16),
+        ModalKind::CommandPalette { .. } => (64, 17),
         ModalKind::ModelPicker { .. } => (56, 13),
-        ModalKind::Help => (64, 18),
+        ModalKind::Help => (66, 20),
     };
     let width = target_w
         .min(area.width.saturating_sub(4))
@@ -184,7 +184,11 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
         ("Navigation", ""),
         ("  i / Tab", "Focus composer"),
         ("  j / k / ↑ / ↓", "Scroll transcript (toggles follow)"),
-        ("  PgUp / PgDn / g / G", "Page scroll / top / follow bottom"),
+        (
+            "  PgUp / PgDn / Home / G",
+            "Page scroll / top / follow bottom",
+        ),
+        ("  g", "Cycle inline images (auto/halfblocks/off)"),
         ("  s", "Toggle subagents drawer"),
         ("  t", "Expand / collapse tool-call details"),
         ("  o", "Open thread URL in browser"),

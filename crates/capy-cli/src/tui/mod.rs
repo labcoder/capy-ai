@@ -1,5 +1,6 @@
 //! Interactive terminal UI panes (`capy attach` and `capy tui` Mission Control).
 
+pub mod images;
 pub mod keymap;
 pub mod mission;
 pub mod modal;
@@ -24,4 +25,5 @@ pub struct AttachParams {
     pub subagents: bool,
     pub reduced_motion: bool,
     pub no_mouse: bool,
+    pub images: images::ImageMode,
 }
