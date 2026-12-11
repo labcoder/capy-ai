@@ -9,6 +9,15 @@ terminal runs and talks to the Capy public API (`https://api.capy.ai/api/v1`).
 > (offline-verified; live Rex Mac/iOS check pending) are implemented.
 > `capy tui` (v2) remains *planned*.
 
+## Install
+
+- **macOS / Linux / WSL:** `curl -fsSL https://raw.githubusercontent.com/labcoder/capy-ai/main/install.sh | sh`
+- **Windows (PowerShell):** `irm https://raw.githubusercontent.com/labcoder/capy-ai/main/install.ps1 | iex`
+- **Homebrew (macOS & Linux):** `brew install labcoder/tap/capy-ai`
+- **npm (all platforms, zero postinstall scripts):** `npm install -g @capy-ai/cli`
+- **Cargo (all platforms):** `cargo install capy-ai`
+- **Direct binaries:** [GitHub Releases](https://github.com/labcoder/capy-ai/releases/latest) (`.tar.gz`, `.zip`, and `SHA256SUMS.txt`)
+
 ## How it works
 
 `capy` has three faces, all optional:
