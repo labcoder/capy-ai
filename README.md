@@ -8,9 +8,10 @@
 
 A fast, scriptable CLI and terminal UI for [Capy AI](https://capy.ai), written in Rust.
 
-`capy` talks to the Capy public API from your terminal: list projects and Captains,
-read and send thread messages, stream live agent output, and drive a full-screen
-Mission Control with `capy tui` or a single-thread live pane with `capy attach`.
+`capy` talks to the Capy public API from your terminal. List projects and
+Captains, read and send thread messages, and stream live agent output. Drive a
+full-screen Mission Control with `capy tui`, or a single-thread live pane with
+`capy attach`.
 Piped output is stable TSV or JSON, so it composes with `jq`, `fzf`, and scripts;
 on an interactive TTY, bare `capy` opens Mission Control.
 
@@ -123,7 +124,7 @@ attaching to a thread directly. `capy --help` lists every command, and
 - **Themes, splash, and calm motion**: six presets that keep the terminal
   background transparent, a Bayer-Braille Capy splash and screensaver, Captain
   avatar accents, and motion capped at 8 fps with `--reduced-motion` support.
-- **Honest terminal behaviour**: OSC 7501 status, OSC 7577 resume, OSC 8 links,
+- **Honest terminal behavior**: OSC 7501 status, OSC 7577 resume, OSC 8 links,
   and OSC 52 copy are emitted only when the terminal supports them; `--no-osc`
   turns them all off.
 

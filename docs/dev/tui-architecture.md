@@ -8,7 +8,7 @@ avoiding `syntect`/`onig`/`two-face`), `ratatui-image 12`
 
 The whole TUI layer compiles with `#![forbid(unsafe_code)]`, keeps a single
 `ratatui-core` version in the dependency tree, and keeps every state transition
-pure and synchronous so contracts are tested offline against Ratatui's
+pure and synchronous. Contracts are tested offline against Ratatui's
 `TestBackend`.
 
 ## Module map
