@@ -7,6 +7,9 @@
   "bin": {
     "capy": "bin/capy.js"
   },
+  "scripts": {
+    "release": "node scripts/release/cut-release.mjs"
+  },
   "files": [
     "bin/capy.js",
     "README.md",

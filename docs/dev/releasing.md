@@ -10,13 +10,22 @@ crates.io, publishes the npm packages, and updates the Homebrew tap.
 
 ## Cut a release
 
-Bump the version in three places so they stay in lockstep: `version` in the
-root `Cargo.toml` (`[workspace.package]`), `version` in `package.json`, and
-the `capy-api` dependency in `crates/capy-cli/Cargo.toml`. Then:
+Run the one-command release script (or `npm run release -- ...`) to bump all
+three manifests and `Cargo.lock` in lockstep, commit, and create the annotated
+`vX.Y.Z` tag:
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+./scripts/release.sh 0.1.0 --dry-run   # preview version bump, files, and commands
+./scripts/release.sh 0.1.0             # bump manifests + Cargo.lock, commit, tag v0.1.0
+./scripts/release.sh 0.1.0 --push      # also push HEAD and tag v0.1.0 to trigger CI
 ```
+
+Accepted version arguments: `patch`, `minor`, `major`, `X.Y.Z`, or `vX.Y.Z`
+(including prereleases like `0.1.0-rc.1`). The script updates `version` in
+root `Cargo.toml` (`[workspace.package]`), `capy-api` in
+`crates/capy-cli/Cargo.toml`, `version` + all five `@capy-ai/*`
+`optionalDependencies` in `package.json`, and refreshes workspace entries in
+`Cargo.lock`.
 
 To exercise the pipeline without publishing, run the **Release** workflow from
 the Actions tab with **dry run** checked (the default for manual runs): it
