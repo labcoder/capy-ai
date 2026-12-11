@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1448" height="451" viewBox="0 0 1448 451" role="img" aria-label="capy tui --help">
+  <rect width="1448" height="451" rx="8" fill="#12141a"/>
+  <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13" xml:space="preserve">
+    <text x="18.0" y="31.0" fill="#c9d1d9">Open full-screen Mission Control (Captains, crew tree, live chat, and inbox)</text>
+    <text x="18.0" y="68.7" fill="#c9d1d9" font-weight="bold" text-decoration="underline">Usage:</text>
+    <text x="64.8" y="68.7" fill="#c9d1d9"> </text>
+    <text x="72.6" y="68.7" fill="#c9d1d9" font-weight="bold">capy tui</text>
+    <text x="135.0" y="68.7" fill="#c9d1d9"> [OPTIONS]</text>
+    <text x="18.0" y="106.4" fill="#c9d1d9" font-weight="bold" text-decoration="underline">Options:</text>
+    <text x="18.0" y="125.2" fill="#c9d1d9">  </text>
+    <text x="33.6" y="125.2" fill="#c9d1d9" font-weight="bold">-j</text>
+    <text x="49.2" y="125.2" fill="#c9d1d9">, </text>
+    <text x="64.8" y="125.2" fill="#c9d1d9" font-weight="bold">--json</text>
+    <text x="111.6" y="125.2" fill="#c9d1d9">               Output JSON (single document for finite commands, NDJSON for streams)</text>
+    <text x="18.0" y="144.1" fill="#c9d1d9">      </text>
+    <text x="64.8" y="144.1" fill="#c9d1d9" font-weight="bold">--project</text>
+    <text x="135.0" y="144.1" fill="#c9d1d9"> &lt;PROJECT&gt;  Scope view to a project (code or ID)</text>
+    <text x="18.0" y="162.9" fill="#c9d1d9">      </text>
+    <text x="64.8" y="162.9" fill="#c9d1d9" font-weight="bold">--captain</text>
+    <text x="135.0" y="162.9" fill="#c9d1d9"> &lt;CAPTAIN&gt;  Pre-select a Captain by ID (jam_...) or unambiguous name</text>
+    <text x="18.0" y="181.8" fill="#c9d1d9">  </text>
+    <text x="33.6" y="181.8" fill="#c9d1d9" font-weight="bold">-q</text>
+    <text x="49.2" y="181.8" fill="#c9d1d9">, </text>
+    <text x="64.8" y="181.8" fill="#c9d1d9" font-weight="bold">--quiet</text>
+    <text x="119.4" y="181.8" fill="#c9d1d9">              Output canonical resource IDs only, one per line</text>
+    <text x="18.0" y="200.6" fill="#c9d1d9">      </text>
+    <text x="64.8" y="200.6" fill="#c9d1d9" font-weight="bold">--no-osc</text>
+    <text x="127.2" y="200.6" fill="#c9d1d9">             Disable OSC terminal escape sequences (7501, 7577, 8, 52)</text>
+    <text x="18.0" y="219.5" fill="#c9d1d9">      </text>
+    <text x="64.8" y="219.5" fill="#c9d1d9" font-weight="bold">--thread</text>
+    <text x="127.2" y="219.5" fill="#c9d1d9"> &lt;THREAD&gt;    Pre-select a specific thread ID (jam_...)</text>
+    <text x="18.0" y="238.3" fill="#c9d1d9">      </text>
+    <text x="64.8" y="238.3" fill="#c9d1d9" font-weight="bold">--no-color</text>
+    <text x="142.8" y="238.3" fill="#c9d1d9">           Disable ANSI color output</text>
+    <text x="18.0" y="257.2" fill="#c9d1d9">      </text>
+    <text x="64.8" y="257.2" fill="#c9d1d9" font-weight="bold">--view</text>
+    <text x="111.6" y="257.2" fill="#c9d1d9"> &lt;VIEW&gt;        Initial Mission Control view (captains, inbox, overview, or map) [default: captains] [possible values: captains, inbox, overview, map]</text>
+    <text x="18.0" y="276.0" fill="#c9d1d9">      </text>
+    <text x="64.8" y="276.0" fill="#c9d1d9" font-weight="bold">--api-url</text>
+    <text x="135.0" y="276.0" fill="#c9d1d9"> &lt;URL&gt;      Override the Capy API base URL (takes precedence over `CAPY_API_BASE_URL` and config)</text>
+    <text x="18.0" y="294.9" fill="#c9d1d9">      </text>
+    <text x="64.8" y="294.9" fill="#c9d1d9" font-weight="bold">--reduced-motion</text>
+    <text x="189.6" y="294.9" fill="#c9d1d9">     Disable tachyonfx transitions and the breathing streaming rail</text>
+    <text x="18.0" y="313.7" fill="#c9d1d9">      </text>
+    <text x="64.8" y="313.7" fill="#c9d1d9" font-weight="bold">--no-mouse</text>
+    <text x="142.8" y="313.7" fill="#c9d1d9">           Start with SGR mouse capture released for native text selection</text>
+    <text x="18.0" y="332.6" fill="#c9d1d9">      </text>
+    <text x="64.8" y="332.6" fill="#c9d1d9" font-weight="bold">--timeout</text>
+    <text x="135.0" y="332.6" fill="#c9d1d9"> &lt;SECS&gt;     Per-read HTTP socket timeout in seconds (must be &gt;= 1)</text>
+    <text x="18.0" y="351.4" fill="#c9d1d9">      </text>
+    <text x="64.8" y="351.4" fill="#c9d1d9" font-weight="bold">--images</text>
+    <text x="127.2" y="351.4" fill="#c9d1d9"> &lt;IMAGES&gt;    Inline image preview protocol (auto, kitty, halfblocks, dither, or off; also honors `CAPY_IMAGES`) [possible values: auto, kitty, halfblocks, dither, off]</text>
+    <text x="18.0" y="370.3" fill="#c9d1d9">      </text>
+    <text x="64.8" y="370.3" fill="#c9d1d9" font-weight="bold">--compact</text>
+    <text x="135.0" y="370.3" fill="#c9d1d9">            Use compact spacing and full-width transcript layout (overrides `[ui] density`)</text>
+    <text x="18.0" y="389.1" fill="#c9d1d9">      </text>
+    <text x="64.8" y="389.1" fill="#c9d1d9" font-weight="bold">--theme</text>
+    <text x="119.4" y="389.1" fill="#c9d1d9"> &lt;THEME&gt;      Color theme preset (overrides `[ui] theme`) [possible values: auto, capy-warm, catppuccin, tokyo-night, charm-rose, mono]</text>
+    <text x="18.0" y="408.0" fill="#c9d1d9">      </text>
+    <text x="64.8" y="408.0" fill="#c9d1d9" font-weight="bold">--no-splash</text>
+    <text x="150.6" y="408.0" fill="#c9d1d9">          Skip the startup Capy Bayer-dithered welcome splash (also honors `CAPY_NO_SPLASH=1`)</text>
+    <text x="18.0" y="426.8" fill="#c9d1d9">  </text>
+    <text x="33.6" y="426.8" fill="#c9d1d9" font-weight="bold">-h</text>
+    <text x="49.2" y="426.8" fill="#c9d1d9">, </text>
+    <text x="64.8" y="426.8" fill="#c9d1d9" font-weight="bold">--help</text>
+    <text x="111.6" y="426.8" fill="#c9d1d9">               Print help</text>
+  </g>
+</svg>
