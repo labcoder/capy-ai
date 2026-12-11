@@ -124,7 +124,9 @@ test("parseArgs parses target and flags and rejects invalid usage", () => {
 });
 
 test("cut-release --dry-run previews bump without modifying disk", () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "capy-cut-release-"));
+  // realpath: on macOS TMPDIR sits under the /var symlink, and the script's
+  // main-entry check compares its resolved module URL with argv[1].
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "capy-cut-release-")));
   try {
     fs.mkdirSync(path.join(tmp, "crates/capy-cli"), { recursive: true });
     fs.mkdirSync(path.join(tmp, "scripts/release"), { recursive: true });
