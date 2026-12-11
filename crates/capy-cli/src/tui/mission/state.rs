@@ -27,6 +27,7 @@ use crate::tui::mission::actions::{
 use crate::tui::mission::digest::{DigestLoadStatus, DigestState};
 use crate::tui::mission::inbox::{InboxItem, build_inbox_items};
 use crate::tui::mission::keymap::{MissionFocus, map_mission_key};
+use crate::tui::mission::map::{MapHitNode, MapState, MapTopology, build_map_topology};
 use crate::tui::mission::overview::{OverviewState, UsageBalanceStatus};
 use crate::tui::mission::tree::{CrewTree, TreeHitRow};
 use crate::tui::modal::{ModelPickerItem, filtered_model_items, filtered_models};
@@ -273,6 +274,7 @@ pub struct MissionState {
     pub tree: CrewTree,
     pub digest: DigestState,
     pub overview: OverviewState,
+    pub map: MapState,
     pub active_thread_id: Option<String>,
     pub chat: Option<AttachState>,
     pub inbox_cursor: usize,
@@ -307,6 +309,7 @@ pub struct MissionHitMap {
     pub tab_captains: Rect,
     pub tab_inbox: Rect,
     pub tab_overview: Rect,
+    pub tab_map: Rect,
     pub sidebar_area: Rect,
     pub tree_rows: Vec<TreeHitRow>,
     pub links: Vec<(Rect, String)>,
@@ -316,6 +319,9 @@ pub struct MissionHitMap {
     pub inbox_detail_area: Rect,
     pub inbox_composer_area: Rect,
     pub overview_area: Rect,
+    pub map_area: Rect,
+    pub map_col_rects: [Rect; 3],
+    pub map_nodes: Vec<MapHitNode>,
     pub modal_area: Rect,
     pub modal_rows: Vec<(Rect, usize)>,
     pub lightbox_prev: Rect,
@@ -337,6 +343,7 @@ impl MissionState {
             tree: CrewTree::new(),
             digest: DigestState::default(),
             overview: OverviewState::default(),
+            map: MapState::default(),
             active_thread_id: None,
             chat: None,
             inbox_cursor: 0,
@@ -442,7 +449,7 @@ impl MissionState {
                 .as_ref()
                 .is_none_or(AttachState::has_ambient_backdrop),
             MissionView::Inbox => self.inbox_items().is_empty(),
-            MissionView::Overview => false,
+            MissionView::Overview | MissionView::Map => false,
         }
     }
 
@@ -489,6 +496,33 @@ impl MissionState {
     /// Builds the deduplicated Needs-You Inbox list.
     pub fn inbox_items(&self) -> Vec<InboxItem> {
         build_inbox_items(&self.tree, &self.inbox_reply_states)
+    }
+
+    /// Derives the live Project -> Captain -> Crew topology for View 4 (`[4] Map`).
+    pub fn map_topology(&self) -> MapTopology {
+        let active_subagents = self
+            .chat
+            .as_ref()
+            .filter(|c| !c.subagents.is_empty())
+            .map(|c| (c.thread_id.as_str(), c.subagents.len()));
+        build_map_topology(
+            &self.overview.projects,
+            &self.tree,
+            self.project_label.as_deref(),
+            active_subagents,
+            &self.map,
+        )
+    }
+
+    /// Clamps Map selection indices and lazily requests crew for the selected Captain if unloaded.
+    pub fn sync_map_and_lazy_load(&mut self, effects: &mut Vec<MissionEffect>) {
+        let topo = self.map_topology();
+        self.map.clamp(&topo);
+        if let Some((cap_id, _)) = topo.selected_captain_target()
+            && self.tree.request_crew_load(&cap_id)
+        {
+            effects.push(MissionEffect::LoadCaptainCrew(cap_id));
+        }
     }
 
     /// Computes the deduplicated thread summary used for root-only OSC 7501 emission.
@@ -578,6 +612,9 @@ impl MissionState {
 
     /// Resolves the Captain ID relevant to the current cursor or active chat thread.
     pub fn target_captain_for_digest(&self) -> Option<(String, String)> {
+        if self.view == MissionView::Map {
+            return self.map_topology().selected_captain_target();
+        }
         if self.focus == MissionFocus::Sidebar
             && let Some(row) = self.tree.selected_row()
             && let Some(cap_id) = row.captain_id()
@@ -785,6 +822,8 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
                 }
             }
             state.clamp_inbox_cursor();
+            let topo = state.map_topology();
+            state.map.clamp(&topo);
             state.dirty = true;
             effects.push(MissionEffect::SyncOsc7501);
         }
@@ -796,6 +835,8 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
         MissionAction::CrewLoaded { captain_id, crew } => {
             state.tree.apply_captain_crew(&captain_id, crew);
             state.clamp_inbox_cursor();
+            let topo = state.map_topology();
+            state.map.clamp(&topo);
             state.dirty = true;
             effects.push(MissionEffect::SyncOsc7501);
         }
@@ -1079,6 +1120,8 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
             state
                 .overview
                 .apply_loaded(projects, issue_states, open_issues, balance);
+            let topo = state.map_topology();
+            state.map.clamp(&topo);
             state.dirty = true;
         }
         MissionAction::OverviewFailed(err) => {

@@ -46,6 +46,8 @@ pub enum MissionKeyAction {
     FocusChat,
     MoveUp,
     MoveDown,
+    MoveLeft,
+    MoveRight,
     PageUp,
     PageDown,
     ScrollTop,
@@ -150,6 +152,7 @@ fn map_common_nav(key: KeyEvent, ctrl: bool, alt: bool) -> Option<MissionKeyActi
         KeyCode::Char('1') => Some(MissionKeyAction::SwitchView(MissionView::Captains)),
         KeyCode::Char('2') => Some(MissionKeyAction::SwitchView(MissionView::Inbox)),
         KeyCode::Char('3') => Some(MissionKeyAction::SwitchView(MissionView::Overview)),
+        KeyCode::Char('4') => Some(MissionKeyAction::SwitchView(MissionView::Map)),
         KeyCode::Char('g') => Some(MissionKeyAction::CycleImageMode),
         KeyCode::Char('r') => Some(MissionKeyAction::Refresh),
         KeyCode::Char(':') => Some(MissionKeyAction::OpenCommandPalette),
@@ -174,19 +177,30 @@ fn map_sidebar_key(view: MissionView, key: KeyEvent, ctrl: bool, alt: bool) -> M
         KeyCode::Home => MissionKeyAction::ScrollTop,
         KeyCode::Char('G') | KeyCode::End => MissionKeyAction::ScrollBottom,
         KeyCode::Enter if view != MissionView::Overview => MissionKeyAction::Select,
-        KeyCode::Char('i') if view != MissionView::Overview => MissionKeyAction::FocusComposer,
+        KeyCode::Char('i') if matches!(view, MissionView::Captains | MissionView::Inbox) => {
+            MissionKeyAction::FocusComposer
+        }
         KeyCode::Tab => match view {
             MissionView::Captains => MissionKeyAction::FocusChat,
             MissionView::Inbox => MissionKeyAction::FocusComposer,
             MissionView::Overview => MissionKeyAction::Noop,
+            MissionView::Map => MissionKeyAction::MoveRight,
         },
         KeyCode::Char(' ') if view == MissionView::Captains => MissionKeyAction::ToggleExpand,
         KeyCode::Right if view == MissionView::Captains => MissionKeyAction::Expand,
+        KeyCode::Right | KeyCode::Char('l') if view == MissionView::Map => {
+            MissionKeyAction::MoveRight
+        }
         KeyCode::Left | KeyCode::Char('h') if view == MissionView::Captains => {
             MissionKeyAction::Collapse
         }
+        KeyCode::Left | KeyCode::Char('h') if view == MissionView::Map => {
+            MissionKeyAction::MoveLeft
+        }
         KeyCode::Char('l') if view == MissionView::Captains => MissionKeyAction::FocusChat,
-        KeyCode::Char('d') if view == MissionView::Captains => MissionKeyAction::ToggleDigest,
+        KeyCode::Char('d') if matches!(view, MissionView::Captains | MissionView::Map) => {
+            MissionKeyAction::ToggleDigest
+        }
         KeyCode::Char('s') if view == MissionView::Captains => MissionKeyAction::ToggleSubagents,
         KeyCode::Char('o') if view != MissionView::Overview => MissionKeyAction::OpenExternalUrl,
         KeyCode::Esc => MissionKeyAction::CancelOrEscape,

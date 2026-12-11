@@ -262,9 +262,14 @@ fn seed_initial_selection(
     thread_id: Option<&str>,
     effects: &mut Vec<MissionEffect>,
 ) {
-    if state.view == MissionView::Overview && state.overview.should_lazy_load() {
+    if matches!(state.view, MissionView::Overview | MissionView::Map)
+        && state.overview.should_lazy_load()
+    {
         state.overview.mark_loading();
         effects.push(MissionEffect::LoadOverview);
+    }
+    if state.view == MissionView::Map {
+        state.sync_map_and_lazy_load(effects);
     }
     if let Some(cap_id) = captain_id {
         state.tree.expanded_captains.clear();

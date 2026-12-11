@@ -29,6 +29,7 @@ pub enum SlashCommand {
     Captains,
     Inbox,
     Overview,
+    Map,
     Refresh,
     Interrupt,
     Open,
@@ -53,6 +54,7 @@ impl SlashCommand {
         Self::Captains,
         Self::Inbox,
         Self::Overview,
+        Self::Map,
         Self::Refresh,
         Self::Interrupt,
         Self::Open,
@@ -77,6 +79,7 @@ impl SlashCommand {
             Self::Captains => "captains",
             Self::Inbox => "inbox",
             Self::Overview => "overview",
+            Self::Map => "map",
             Self::Refresh => "refresh",
             Self::Interrupt => "interrupt",
             Self::Open => "open",
@@ -116,7 +119,7 @@ impl SlashCommand {
     pub const fn is_mission_only(self) -> bool {
         matches!(
             self,
-            Self::Digest | Self::Captains | Self::Inbox | Self::Overview
+            Self::Digest | Self::Captains | Self::Inbox | Self::Overview | Self::Map
         )
     }
 
@@ -136,6 +139,7 @@ impl SlashCommand {
             Self::Captains => "Switch to Captains & Chat view",
             Self::Inbox => "Switch to Needs-You Inbox view",
             Self::Overview => "Switch to Project Overview view",
+            Self::Map => "Switch to Topology Map view",
             Self::Refresh => "Refresh thread / snapshot",
             Self::Interrupt => "Interrupt active run",
             Self::Open => "Open thread URL in browser",

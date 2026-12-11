@@ -1471,7 +1471,8 @@ fn execute_slash_command(
         SlashCommand::Digest
         | SlashCommand::Captains
         | SlashCommand::Inbox
-        | SlashCommand::Overview => {
+        | SlashCommand::Overview
+        | SlashCommand::Map => {
             state.status_toast =
                 Some("This command is available in `capy tui` Mission Control".to_owned());
         }

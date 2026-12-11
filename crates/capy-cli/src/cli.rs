@@ -70,7 +70,7 @@ pub enum Command {
         /// Pre-select a specific thread ID (jam_...).
         #[arg(long)]
         thread: Option<String>,
-        /// Initial Mission Control view (captains, inbox, or overview).
+        /// Initial Mission Control view (captains, inbox, overview, or map).
         #[arg(long, value_enum, default_value_t = TuiViewArg::Captains)]
         view: TuiViewArg,
         /// Disable tachyonfx transitions and the breathing streaming rail.
@@ -788,6 +788,7 @@ pub enum TuiViewArg {
     Captains,
     Inbox,
     Overview,
+    Map,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

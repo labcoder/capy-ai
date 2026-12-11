@@ -465,6 +465,11 @@ impl CrewTree {
     /// Expands a Captain row and returns `true` when its crew should be fetched lazily.
     pub fn expand_captain(&mut self, captain_id: &str) -> bool {
         self.expanded_captains.insert(captain_id.to_owned());
+        self.request_crew_load(captain_id)
+    }
+
+    /// Marks a Captain's crew as loading if it has not been fetched yet, without changing expansion.
+    pub fn request_crew_load(&mut self, captain_id: &str) -> bool {
         if !self.crew_loaded.contains(captain_id) && !self.crew_loading.contains(captain_id) {
             self.crew_loading.insert(captain_id.to_owned());
             return true;

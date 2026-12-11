@@ -36,6 +36,7 @@ pub enum MissionPaletteCommand {
     ViewCaptains,
     ViewInbox,
     ViewOverview,
+    ViewMap,
     FocusComposer,
     ToggleDigest,
     ToggleSubagents,
@@ -59,6 +60,7 @@ impl MissionPaletteCommand {
         Self::ViewCaptains,
         Self::ViewInbox,
         Self::ViewOverview,
+        Self::ViewMap,
         Self::FocusComposer,
         Self::ToggleDigest,
         Self::ToggleSubagents,
@@ -82,6 +84,7 @@ impl MissionPaletteCommand {
             Self::ViewCaptains => "Switch to Captains & Chat view",
             Self::ViewInbox => "Switch to Needs-You Inbox",
             Self::ViewOverview => "Switch to Project Overview",
+            Self::ViewMap => "Switch to Topology Map view",
             Self::FocusComposer => "Focus composer",
             Self::ToggleDigest => "Toggle Captain digest inspector",
             Self::ToggleSubagents => "Toggle subagents drawer",
@@ -106,6 +109,7 @@ impl MissionPaletteCommand {
             Self::ViewCaptains => "1",
             Self::ViewInbox => "2",
             Self::ViewOverview => "3",
+            Self::ViewMap => "4",
             Self::FocusComposer => "i",
             Self::ToggleDigest => "d",
             Self::ToggleSubagents => "s",
@@ -251,6 +255,13 @@ fn execute_palette_command(
             apply_key_action(
                 state,
                 MissionKeyAction::SwitchView(MissionView::Overview),
+                effects,
+            );
+        }
+        MissionPaletteCommand::ViewMap => {
+            apply_key_action(
+                state,
+                MissionKeyAction::SwitchView(MissionView::Map),
                 effects,
             );
         }
