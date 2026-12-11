@@ -81,6 +81,7 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
+        shell: bash
         run: cargo build --release --locked -p capy-ai --target "$RUST_TARGET"
 
       - name: Package (tar.gz)
