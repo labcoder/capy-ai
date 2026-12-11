@@ -1236,10 +1236,10 @@ fn user_bubble_vs_unboxed_assistant_prose_and_streaming_rail_settlement() {
     let buf = term.backend().buffer();
     let screen = buffer_to_string(buf);
 
-    // User bubble: rounded card with "You" label and TrueColor tinted interior background.
+    // User bubble: rounded card with right-aligned "You" label and TrueColor tinted interior background.
     assert!(
-        screen.contains("╭─ You"),
-        "user bubble top border missing:\n{screen}"
+        screen.contains("You ─╮"),
+        "user bubble right-aligned top border missing:\n{screen}"
     );
     assert!(
         screen.contains("Ship the visual overhaul"),
@@ -1399,11 +1399,11 @@ fn fenced_code_cards_highlight_rust_json_shell_and_unclosed_streaming_fence() {
     let buf = term.backend().buffer();
     let screen = buffer_to_string(buf);
     assert!(
-        screen.contains("╭─ rust "),
-        "rust code card header missing:\n{screen}"
+        screen.contains("│  rust") && screen.contains("⧉ Copy") && screen.contains("├───"),
+        "two-zone rust code card header missing:\n{screen}"
     );
     assert!(
-        screen.contains("╭─ json "),
+        screen.contains("│  json"),
         "unclosed streaming json card missing:\n{screen}"
     );
     assert!(
@@ -1415,7 +1415,7 @@ fn fenced_code_cards_highlight_rust_json_shell_and_unclosed_streaming_fence() {
         (0..buf.area.width).any(|x| buf.cell((x, y)).unwrap().bg == Color::Rgb(28, 32, 40))
     });
     let has_kw_fg = (0..buf.area.height).any(|y| {
-        (0..buf.area.width).any(|x| buf.cell((x, y)).unwrap().fg == Color::Rgb(198, 120, 221))
+        (0..buf.area.width).any(|x| buf.cell((x, y)).unwrap().fg == Color::Rgb(196, 154, 246))
     });
     assert!(
         has_code_bg,
@@ -1455,15 +1455,15 @@ fn comfortable_vs_compact_density_measure_cap_and_command_palette_toggle() {
     })
     .expect("draw comfortable");
     let comf_screen = buffer_to_string(term.backend().buffer());
-    let comf_prose_width = comf_screen
+    let comf_prose_line = comf_screen
         .lines()
-        .filter(|l| l.contains("word word"))
-        .map(|l| l.trim_end().chars().count())
-        .max()
-        .unwrap_or(0);
+        .find(|l| l.contains("word word"))
+        .expect("comfortable prose line");
+    let comf_left_margin = comf_prose_line.chars().take_while(|c| *c == ' ').count();
+    let comf_prose_width = comf_prose_line.trim().chars().count();
     assert!(
-        comf_prose_width <= 100,
-        "comfortable prose must cap measure (~96 cols), got {comf_prose_width}:\n{comf_screen}"
+        comf_prose_width <= 128 && comf_left_margin >= 10,
+        "comfortable prose on 160-col terminal must cap at ~128 cols and center (margin={comf_left_margin}, width={comf_prose_width}):\n{comf_screen}"
     );
 
     // Toggle density live via Command Palette.
@@ -2700,5 +2700,223 @@ fn scroll_up_triggers_older_history_pagination_preserves_anchor_and_stops_at_beg
     assert!(
         top_screen.contains("Earlier message number 1"),
         "{top_screen}"
+    );
+}
+
+#[test]
+fn captain_speaker_name_uses_captain_hex_tint_and_standalone_falls_back_to_capy() {
+    use capy_api::models::{CaptainAvatar, CaptainAvatarKind, ThreadCaptain};
+
+    let mut cap_thread = sample_thread(None);
+    cap_thread.captain = Some(ThreadCaptain {
+        jam_id: "jam_cap_falcon".to_owned(),
+        name: "Falcon".to_owned(),
+        avatar: Some(CaptainAvatar {
+            kind: CaptainAvatarKind::Preset,
+            value: Some("falcon".to_owned()),
+            background: Some("#AAA344".to_owned()),
+            image: None,
+            library: None,
+        }),
+    });
+
+    let mut msg = sample_message(
+        "01M9V42CAP1",
+        MessageSource::Assistant,
+        "All checks are green.",
+        None,
+    );
+    msg.model = Some("anthropic/claude-sonnet-4-6".to_owned());
+    msg.created_at = "2026-12-11T09:42:00Z".to_owned();
+
+    let mut cap_state = AttachState::new("jam_cap_falcon", false, true);
+    reduce(
+        &mut cap_state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(cap_thread),
+            messages: vec![msg.clone()],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(100, 20)).expect("term");
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut cap_state, theme, &motion);
+    })
+    .expect("draw captain thread");
+
+    let buf = term.backend().buffer();
+    let screen = buffer_to_string(buf);
+    assert!(
+        screen.contains("● Falcon"),
+        "expected Captain speaker label '● Falcon':\n{screen}"
+    );
+    assert!(
+        !screen.contains("● Capy"),
+        "Captain thread must not show generic '● Capy':\n{screen}"
+    );
+    assert!(
+        screen.contains("claude-sonnet-4-6 · 09:42"),
+        "expected quiet right-aligned model + HH:MM metadata:\n{screen}"
+    );
+
+    // Verify Falcon speaker cells are tinted in #AAA344 (170, 163, 68).
+    let has_falcon_tint = (0..buf.area.height).any(|y| {
+        let row: String = (0..buf.area.width)
+            .map(|x| buf.cell((x, y)).unwrap().symbol())
+            .collect();
+        row.contains("● Falcon")
+            && (0..buf.area.width).any(|x| buf.cell((x, y)).unwrap().fg == Color::Rgb(170, 163, 68))
+    });
+    assert!(
+        has_falcon_tint,
+        "expected Falcon speaker header tinted in #AAA344"
+    );
+
+    // Standalone non-Captain thread falls back cleanly to "● Capy".
+    let mut solo_state = AttachState::new("jam_solo_v42", false, true);
+    reduce(
+        &mut solo_state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![msg],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut solo_state, theme, &motion);
+    })
+    .expect("draw standalone thread");
+    let solo_screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        solo_screen.contains("● Capy"),
+        "standalone thread must fall back to '● Capy':\n{solo_screen}"
+    );
+}
+
+#[test]
+fn wide_window_centers_comfortable_chat_and_right_aligns_you_bubble() {
+    let long_prose = "design engineering details compound into clarity ".repeat(8);
+    let user_msg = sample_message(
+        "01M9V42WIDE1",
+        MessageSource::User,
+        "Center wide windows cleanly.",
+        None,
+    );
+    let asst_msg = sample_message("01M9V42WIDE2", MessageSource::Assistant, &long_prose, None);
+
+    let mut state = AttachState::new("jam_wide_v42", false, true);
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![user_msg, asst_msg],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(200, 40)).expect("200x40 term");
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw 200x40");
+    let screen = buffer_to_string(term.backend().buffer());
+
+    // User bubble header is right-aligned: ╭───... You ─╮
+    let top_bubble_line = screen
+        .lines()
+        .find(|l| l.contains("You ─╮"))
+        .unwrap_or_else(|| panic!("expected right-aligned 'You ─╮' bubble header:\n{screen}"));
+    assert!(
+        top_bubble_line.trim_start().starts_with("╭─"),
+        "bubble must open with rounded top-left corner: {top_bubble_line}"
+    );
+
+    // At 200 cols, Comfortable measure (128 cols) centers with balanced ~36-col margins on both sides.
+    let prose_line = screen
+        .lines()
+        .find(|l| l.contains("design engineering details"))
+        .expect("prose line");
+    let left_pad = prose_line.chars().take_while(|c| *c == ' ').count();
+    let trimmed_len = prose_line.trim().chars().count();
+    assert!(
+        (30..=40).contains(&left_pad),
+        "expected centered left margin (~36 cols) on 200-col terminal, got {left_pad}:\n{prose_line}"
+    );
+    assert!(
+        (100..=128).contains(&trimmed_len),
+        "expected responsive measure (100..=128 cols, not cramped 96), got {trimmed_len}:\n{prose_line}"
+    );
+}
+
+#[test]
+fn code_card_copy_button_click_copies_exact_raw_code_and_markdown_card_renders() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let raw_sh = "git pull\ncargo install --path crates/capy-cli --locked";
+    let body = format!(
+        "Install:\n```sh\n{raw_sh}\n```\n\nNotes:\n```markdown\n## Heading\n- **Bold** `inline` [Capy](https://capy.ai)\n> Quote\n```"
+    );
+    let msg = sample_message("01M9V42CODE1", MessageSource::Assistant, &body, None);
+
+    let mut state = AttachState::new("jam_code_v42", false, true);
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![msg],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(100, 32)).expect("term");
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw code cards");
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        screen.contains("│  sh") && screen.contains("⧉ Copy") && screen.contains("├───"),
+        "expected two-zone sh code card with Copy button and divider:\n{screen}"
+    );
+    assert!(
+        screen.contains("│  markdown") && screen.contains("## Heading"),
+        "expected markdown code card:\n{screen}"
+    );
+
+    let (copy_rect, _) = state
+        .layout
+        .code_copy_buttons
+        .iter()
+        .find(|(_, code)| code == raw_sh)
+        .cloned()
+        .expect("sh code card copy button hit rect");
+
+    let click_effects = reduce(
+        &mut state,
+        AttachAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: copy_rect.x + 1,
+            row: copy_rect.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(
+        click_effects.contains(&AttachEffect::CopyToClipboard(raw_sh.to_owned())),
+        "clicking ⧉ Copy must copy exact raw unhighlighted code, got {click_effects:?}"
+    );
+    assert_eq!(
+        state.status_toast.as_deref(),
+        Some("Copied code block (2 lines)")
     );
 }
