@@ -25,11 +25,11 @@ use crate::cmd::messages::is_ulid_cursor;
 use crate::config::{ThemePreset, UiDensity};
 use crate::term::sanitize::{sanitize_single_line, validate_http_url};
 use crate::tui::dither::SplashState;
-use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
+use crate::tui::images::{ImageCache, ImageConfig, ImageMode, is_supported_image_attachment};
 use crate::tui::keymap::{Focus, KeyAction, map_key};
 use crate::tui::modal::{
     ModelPickerItem, confirm_modal, filtered_model_items, filtered_models,
-    filtered_palette_commands, handle_modal_input, move_modal_selection,
+    filtered_palette_commands, handle_modal_input, move_modal_selection, step_lightbox_index,
 };
 use crate::tui::paste::{apply_paste, cancel_unconfirmed_chip, confirm_next_chip};
 use crate::tui::selection::{RenderedViewport, TextSelection, format_copy_toast};
@@ -38,7 +38,7 @@ use crate::tui::slash::{
 };
 use crate::tui::theme::captain_avatar_rgb;
 
-pub use crate::tui::modal::{ModalKind, PaletteCommand};
+pub use crate::tui::modal::{ImageThumbnailHit, LightboxItem, ModalKind, PaletteCommand};
 pub use crate::tui::paste::{AttachChipStatus, PendingAttachChip, detect_local_file_path};
 
 /// Maximum committed messages retained in memory per transcript view.
@@ -179,6 +179,7 @@ pub struct AttachHitMap {
     pub links: Vec<(Rect, String)>,
     pub code_copy_buttons: Vec<(Rect, String)>,
     pub tool_pills: Vec<(Rect, String)>,
+    pub image_thumbnails: Vec<ImageThumbnailHit>,
     pub composer_area: Rect,
     pub subagents_area: Rect,
     pub subagent_rows: Vec<(Rect, usize)>,
@@ -186,6 +187,8 @@ pub struct AttachHitMap {
     pub slash_rows: Vec<(Rect, usize)>,
     pub modal_area: Rect,
     pub modal_rows: Vec<(Rect, usize)>,
+    pub lightbox_prev: Rect,
+    pub lightbox_next: Rect,
 }
 
 pub(crate) const fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
@@ -709,6 +712,12 @@ impl AttachState {
                     self.dirty = true;
                     return true;
                 }
+                if let Some((attachments, index)) = self.hit_image_thumbnail(col, row) {
+                    self.selection = None;
+                    self.open_modal(ModalKind::ImageLightbox { attachments, index }, effects);
+                    self.dirty = true;
+                    return true;
+                }
                 let point = self
                     .layout
                     .transcript_viewport
@@ -766,6 +775,55 @@ impl AttachState {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Checks whether `(col, row)` hits a rendered image thumbnail card and, if so,
+    /// collects all supported image attachments across the active transcript for the Lightbox.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub(crate) fn hit_image_thumbnail(
+        &self,
+        col: u16,
+        row: u16,
+    ) -> Option<(Vec<LightboxItem>, usize)> {
+        let hit = self
+            .layout
+            .image_thumbnails
+            .iter()
+            .find(|h| rect_contains(h.rect, col, row))?;
+
+        let mut items = Vec::new();
+        let mut seen = HashSet::new();
+        for msg in self.active_reducer().messages() {
+            for att in &msg.attachments {
+                if is_supported_image_attachment(&att.file) && seen.insert(att.file.file_id.clone())
+                {
+                    let size_bytes = if att.file.size_bytes.is_finite() && att.file.size_bytes > 0.0
+                    {
+                        att.file.size_bytes.round() as u64
+                    } else {
+                        0
+                    };
+                    items.push(LightboxItem {
+                        file_id: att.file.file_id.clone(),
+                        filename: sanitize_single_line(&att.file.name),
+                        size_bytes,
+                    });
+                }
+            }
+        }
+
+        if let Some(pos) = items.iter().position(|it| it.file_id == hit.file_id) {
+            Some((items, pos))
+        } else {
+            let fallback = LightboxItem {
+                file_id: hit.file_id.clone(),
+                filename: hit.filename.clone(),
+                size_bytes: hit.size_bytes,
+            };
+            items.push(fallback);
+            let idx = items.len().saturating_sub(1);
+            Some((items, idx))
         }
     }
 
@@ -1437,6 +1495,17 @@ fn apply_mouse(state: &mut AttachState, mouse: MouseEvent, effects: &mut Vec<Att
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
             if state.modal.is_some() {
+                if let Some(ModalKind::ImageLightbox { attachments, index }) = &mut state.modal {
+                    if rect_contains(state.layout.lightbox_prev, col, row) {
+                        step_lightbox_index(index, attachments.len(), -1);
+                    } else if rect_contains(state.layout.lightbox_next, col, row) {
+                        step_lightbox_index(index, attachments.len(), 1);
+                    } else if !rect_contains(state.layout.modal_area, col, row) {
+                        state.close_modal(effects);
+                    }
+                    state.dirty = true;
+                    return;
+                }
                 if let Some(&(_, item_idx)) = state
                     .layout
                     .modal_rows

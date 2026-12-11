@@ -40,6 +40,7 @@ use crate::tui::widgets::NARROW_BREAKPOINT;
 pub use crate::tui::mission::modal::{
     MissionModal, MissionPaletteCommand, filtered_mission_commands,
 };
+pub use crate::tui::modal::{ImageThumbnailHit, LightboxItem};
 
 /// Active pane when terminal width is below 80 columns (Rex iOS / narrow split).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -317,6 +318,8 @@ pub struct MissionHitMap {
     pub overview_area: Rect,
     pub modal_area: Rect,
     pub modal_rows: Vec<(Rect, usize)>,
+    pub lightbox_prev: Rect,
+    pub lightbox_next: Rect,
 }
 
 impl MissionState {

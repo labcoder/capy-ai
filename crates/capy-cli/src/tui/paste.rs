@@ -51,7 +51,7 @@ pub(crate) fn apply_paste(state: &mut AttachState, raw: String) {
             }
             return;
         }
-        Some(ModalKind::Help) => return,
+        Some(ModalKind::Help | ModalKind::ImageLightbox { .. }) => return,
         None => {}
     }
 
