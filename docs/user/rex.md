@@ -55,14 +55,17 @@ Removes the managed `capy.lua` (refusing locally modified files unless `--force`
 
 After installing and reloading Rex config:
 
-- **`Cmd+Shift+C`** (`shift+cmd+c`): **Capy: Toggle Floating HUD** — opens or closes a centered floating layer (`bounds = { 0.09, 0.08, 0.82, 0.84 }`) running `capy tui` directly (filtering by `project` when configured, or attaching directly when `thread_id` is passed).
+- **`Cmd+Shift+C`** (`shift+cmd+c`): **Capy: Toggle Floating HUD** — opens or closes a centered floating layer (`bounds = { 0.09, 0.08, 0.82, 0.84 }`) running `capy tui` directly (filtering by `project` when configured, or attaching directly when `thread_id` is passed). On Rex Servers with `rex.session.set_layer_state`, toggling minimizes and restores the layer instantly without killing the running `capy` process; otherwise the layer is closed and reopened.
 - **`Cmd+Shift+P`** -> type `Capy:`:
   - **Capy: Open Thread in Split…** (`capy_open_thread`): picks a thread via `capy threads ls --json` and attaches in a horizontal split.
+  - **Capy: Message Captain** (`capy_message_captain`): picks a Captain via `capy captains ls --json` (skipping the picker when you have exactly one) and opens that Captain's existing thread directly in a split via `capy attach`, so you can message them.
   - **Capy: Quick Message…** (`capy_quick_send`): picks a thread, prompts for text, and runs `capy send` without opening a TUI.
   - **Capy: New Thread…** (`capy_new_thread`): picks a project via `capy projects ls --json`, prompts for a prompt, creates the thread, and attaches in a split.
   - **Capy: Open Captain Workspace** (`capy_workspace`): opens a 50/50 split window with a shell and an attached `capy` pane (picking a thread when `rex.ui.pick` is available, or launching `capy tui` directly).
 
-> Interactive picker and input actions (`capy_open_thread`, `capy_quick_send`, `capy_new_thread`) gracefully explain if `rex.ui.pick` or `rex.ui.input` are unavailable on older Rex previews, and still work when arguments are passed directly.
+> Picker and input actions register conditionally at `setup()` time: on Rex builds without `rex.ui.pick`, `capy_open_thread` and `capy_message_captain` are hidden from the Command Palette entirely, and `capy_quick_send` and `capy_new_thread` require both `rex.ui.pick` and `rex.ui.input`. **Capy: Toggle Floating HUD** and **Capy: Open Captain Workspace** are always available. Picker items use native icons: `star` for threads that need you, `clock` for working threads, `code` otherwise, `folder` for projects, and `person` for Captains.
+
+> On older Rex previews the missing `rex.ui` actions are hidden from the palette at `setup()` time (above), and the defensive runtime checks still explain what is missing if an action is invoked directly. All actions keep working when their arguments are passed directly.
 
 ## Customizing `require("capy").setup(opts)`
 
