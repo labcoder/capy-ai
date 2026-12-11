@@ -21,6 +21,6 @@ One file per released version, named `v<MAJOR>.<MINOR>.<PATCH>.md` after the tag
 - Skip internal chores, dependency bumps, and test-only changes.
 
 `scripts/release/cut-release.mjs` refuses to cut a release while the matching
-file is missing, stages it into the `chore(release): vX.Y.Z` commit, and the
-Release workflow uses it as the GitHub release notes when present (falling back
-to auto-generated notes otherwise).
+file is missing, and stages it into the `chore(release): vX.Y.Z` commit. The
+Release workflow uses the file as the GitHub release notes when it is present,
+and falls back to auto-generated notes otherwise.

@@ -1,8 +1,7 @@
 # `capy` user guide
 
-`capy` is an unofficial command-line client and terminal UI for Capy AI. It runs
-wherever your terminal runs and talks to the Capy public API
-(`https://api.capy.ai/api/v1`).
+`capy` is an unofficial command-line client and terminal UI for Capy AI. It
+talks to the Capy public API (`https://api.capy.ai/api/v1`).
 
 There are four ways to use it:
 

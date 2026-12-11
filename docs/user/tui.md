@@ -275,13 +275,13 @@ Mission Control switches to a single-column layout below 80 columns
 (`NARROW_BREAKPOINT`): View 1 alternates between the list and chat panes
 (`Enter`/`l` opens Chat, `b`/`h`/`Esc` returns), the Inbox stacks its list and
 detail panes, the Overview stacks its sections, and the Map becomes a vertical
-indented tree. `capy attach` is already a single-column pane, so it simply
-uses the full width for the transcript and composer.
+indented tree. `capy attach` is already a single-column pane, so it uses the
+full width for the transcript and composer.
 
 ## Terminal support
 
-`capy` degrades gracefully: Kitty keyboard flags, focus reporting, bracketed
-paste, and graphics are pushed only when the terminal accepts them, and are
-always restored on exit or panic. See [Terminal protocols](../dev/protocols.md)
+`capy` degrades gracefully: it pushes Kitty keyboard flags, focus reporting,
+bracketed paste, and graphics only when the terminal accepts them, and restores
+them on exit or panic. See [Terminal protocols](../dev/protocols.md)
 for the wire formats and the platform matrix in the
 [user guide](README.md#platform-and-terminal-compatibility).

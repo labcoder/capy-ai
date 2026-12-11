@@ -80,9 +80,9 @@ flowchart LR
     cli -->|table, TSV, JSON, NDJSON, TUI| user
 ```
 
-`capy-api` returns typed values only. Choosing between a table, TSV, JSON, or a
-TUI widget is entirely the binary's decision, which keeps the formatting layer
-testable apart from the transport layer.
+`capy-api` returns typed values only. The binary alone chooses between a table,
+TSV, JSON, or a TUI widget, which keeps the formatting layer testable apart from
+the transport layer.
 
 ### One `capy send --wait` round-trip
 
@@ -154,8 +154,8 @@ flowchart TD
 - `run()` builds a **current-thread** `tokio` runtime and blocks on
   `cmd::dispatch(args)`. There is no multi-threaded runtime by default; the CLI
   is I/O-bound and the TUI is event-loop-bound.
-- `CapyClient` holds one `reqwest::Client` with a 10s connect timeout and a 45s
-  per-read timeout and **no total request timeout**, so an SSE stream survives
+- `CapyClient` holds one `reqwest::Client` with a 10s connect timeout, a 45s
+  per-read timeout, and **no total request timeout**, so an SSE stream survives
   heartbeats but a dead socket still fails.
 - SSE streams are async and consumed by both the CLI (`tail`, `send --wait`) and
   the TUI workers. In the TUI, streams run as tasks and hand frames to the

@@ -96,7 +96,7 @@ After installing and reloading the Rex config:
     with a shell and an attached `capy` pane (picking a thread when
     `rex.ui.pick` is available, or launching `capy tui` directly).
 
-Picker and input actions register conditionally at `setup()` time: on Rex
+Picker and input actions register conditionally at `setup()` time. On Rex
 builds without `rex.ui.pick`, `capy_open_thread` and `capy_message_captain` are
 hidden from the palette entirely, and `capy_quick_send` and `capy_new_thread`
 require both `rex.ui.pick` and `rex.ui.input`. **Capy: Toggle Floating HUD**
