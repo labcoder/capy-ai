@@ -267,6 +267,7 @@ fn seed_initial_selection(
         effects.push(MissionEffect::LoadOverview);
     }
     if let Some(cap_id) = captain_id {
+        state.tree.expanded_captains.clear();
         if state.tree.expand_captain(cap_id) {
             effects.push(MissionEffect::LoadCaptainCrew(cap_id.to_owned()));
         }
@@ -279,9 +280,11 @@ fn seed_initial_selection(
     if let Some(tid) = thread_id {
         if let Some(t) = state.tree.find_thread(tid)
             && let Some(cap) = t.captain.as_ref()
-            && state.tree.expand_captain(&cap.jam_id)
         {
-            effects.push(MissionEffect::LoadCaptainCrew(cap.jam_id.clone()));
+            state.tree.expanded_captains.clear();
+            if state.tree.expand_captain(&cap.jam_id) {
+                effects.push(MissionEffect::LoadCaptainCrew(cap.jam_id.clone()));
+            }
         }
         state.tree.focus_thread_row(tid);
         state.activate_thread(tid, effects);
@@ -292,12 +295,16 @@ fn seed_initial_selection(
     }
 
     if state.active_thread_id.is_none() {
-        if let Some(first_cap) = state.tree.captains.first().map(|c| c.id.clone()) {
-            if state.tree.expand_captain(&first_cap) {
-                effects.push(MissionEffect::LoadCaptainCrew(first_cap.clone()));
+        if let Some(latest_cap) = state
+            .tree
+            .latest_activity_captain_id()
+            .or_else(|| state.tree.captains.first().map(|c| c.id.clone()))
+        {
+            if state.tree.expand_captain(&latest_cap) {
+                effects.push(MissionEffect::LoadCaptainCrew(latest_cap.clone()));
             }
-            state.tree.focus_thread_row(&first_cap);
-            state.activate_thread(&first_cap, effects);
+            state.tree.focus_thread_row(&latest_cap);
+            state.activate_thread(&latest_cap, effects);
         } else if let Some(first_thread) =
             state.tree.standalone.first().map(|t: &Thread| t.id.clone())
         {
@@ -496,7 +503,7 @@ fn draw_frame(
         &frame_regions.image_requests,
         rt.action_tx,
     );
-    if let Some((key, url)) = frame_regions.avatar_image_request {
+    for (key, url) in frame_regions.avatar_image_requests {
         spawn_avatar_image_download(rt.client, state, key, url, rt.action_tx);
     }
     Ok(())

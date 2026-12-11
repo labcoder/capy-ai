@@ -21,20 +21,26 @@ use crate::tui::images::{
 use crate::tui::selection::{RenderedViewport, apply_selection_highlight};
 use crate::tui::state::{AskReplyState, AttachState};
 use crate::tui::theme::Theme;
-use crate::tui::widgets::code_block::{MarkdownBlock, parse_markdown_blocks, render_code_card};
+use crate::tui::widgets::code_block::{
+    MarkdownBlock, parse_markdown_blocks, render_code_card, render_code_card_with_meta,
+};
 use crate::tui::widgets::links::{
     LINK_END, LINK_START, RowLink, display_width, extract_plain_line_links, preprocess_prose_links,
 };
 
 const BRAILLE_SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/// Maximum readable prose measure in `Comfortable` density (left-anchored with breathing gutter).
-pub const COMFORTABLE_MAX_MEASURE: u16 = 96;
+/// Maximum readable prose measure in `Comfortable` density (responsively scaled & centered on wide panes).
+pub const COMFORTABLE_MAX_MEASURE: u16 = 128;
+
+/// Chat pane width threshold above which `Comfortable` content centers with balanced editorial margins.
+pub const COMFORTABLE_CENTER_THRESHOLD: u16 = 136;
 
 pub struct TranscriptRenderOutput {
     pub streaming_rail: Option<Rect>,
     pub links: Vec<LinkSpan>,
     pub hit_links: Vec<(Rect, String)>,
+    pub code_copy_buttons: Vec<(Rect, String)>,
     pub tool_pills: Vec<(Rect, String)>,
     pub viewport: RenderedViewport,
     pub excluded_rects: Vec<Rect>,
@@ -48,6 +54,7 @@ struct RenderedRow {
     is_streaming_rail: bool,
     links: Vec<RowLink>,
     extract_plain_links: bool,
+    code_copy: Option<(u16, u16, String)>,
     tool_pill_id: Option<String>,
 }
 
@@ -70,24 +77,37 @@ struct BuiltTranscript {
     attachment_rows: Vec<AttachmentRow>,
 }
 
-/// Computes the padded, measure-capped content rectangle for the chat column.
+/// Computes the responsive content rectangle for the chat column (centered on wide panes in `Comfortable` mode).
 pub(crate) fn chat_content_rect(area: Rect, density: UiDensity) -> Rect {
-    let pad_x: u16 = match density {
+    match density {
         UiDensity::Comfortable => {
-            if area.width >= 60 {
+            let pad_x: u16 = if area.width >= 100 {
+                3
+            } else if area.width >= 60 {
                 2
             } else {
                 u16::from(area.width >= 20)
-            }
+            };
+            let avail_w = area.width.saturating_sub(pad_x.saturating_mul(2));
+            let width = avail_w.min(COMFORTABLE_MAX_MEASURE);
+            let left_offset = if area.width > COMFORTABLE_CENTER_THRESHOLD {
+                area.width.saturating_sub(width) / 2
+            } else {
+                pad_x
+            };
+            Rect::new(
+                area.x.saturating_add(left_offset),
+                area.y,
+                width,
+                area.height,
+            )
         }
-        UiDensity::Compact => u16::from(area.width >= 30),
-    };
-    let avail_w = area.width.saturating_sub(pad_x.saturating_mul(2));
-    let width = match density {
-        UiDensity::Comfortable => avail_w.min(COMFORTABLE_MAX_MEASURE),
-        UiDensity::Compact => avail_w,
-    };
-    Rect::new(area.x.saturating_add(pad_x), area.y, width, area.height)
+        UiDensity::Compact => {
+            let pad_x = u16::from(area.width >= 30);
+            let width = area.width.saturating_sub(pad_x.saturating_mul(2));
+            Rect::new(area.x.saturating_add(pad_x), area.y, width, area.height)
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -131,6 +151,7 @@ pub(crate) fn render_with_focus(
             streaming_rail: None,
             links,
             hit_links,
+            code_copy_buttons: Vec::new(),
             tool_pills: Vec::new(),
             viewport: RenderedViewport::default(),
             excluded_rects: Vec::new(),
@@ -185,6 +206,7 @@ pub(crate) fn render_with_focus(
             streaming_rail: None,
             links,
             hit_links,
+            code_copy_buttons: Vec::new(),
             tool_pills: Vec::new(),
             viewport: RenderedViewport::default(),
             excluded_rects: Vec::new(),
@@ -222,6 +244,7 @@ pub(crate) fn render_with_focus(
     let end_idx = (start_idx + usize::from(inner.height)).min(built.rows.len());
 
     let mut visible_lines = Vec::with_capacity(end_idx.saturating_sub(start_idx));
+    let mut code_copy_buttons = Vec::new();
     let mut tool_pills = Vec::new();
     let mut rail_first_y: Option<u16> = None;
     let mut rail_last_y: Option<u16> = None;
@@ -233,6 +256,17 @@ pub(crate) fn render_with_focus(
         if row.is_streaming_rail {
             rail_first_y.get_or_insert(screen_y);
             rail_last_y = Some(screen_y);
+        }
+        if let Some((col_off, btn_w, raw_code)) = &row.code_copy
+            && *col_off < inner.width
+        {
+            let clamped_w = (*btn_w).min(inner.width.saturating_sub(*col_off));
+            if clamped_w > 0 {
+                code_copy_buttons.push((
+                    Rect::new(inner.x.saturating_add(*col_off), screen_y, clamped_w, 1),
+                    raw_code.clone(),
+                ));
+            }
         }
         if let Some(tool_id) = &row.tool_pill_id {
             tool_pills.push((
@@ -319,6 +353,7 @@ pub(crate) fn render_with_focus(
         streaming_rail,
         links,
         hit_links,
+        code_copy_buttons,
         tool_pills,
         viewport,
         excluded_rects,
@@ -690,22 +725,29 @@ fn build_transcript_rows(
         rows.push(blank_row());
     }
 
+    let (speaker_name, speaker_rgb) = state.assistant_speaker();
+    let speaker_theme = theme.with_captain_tint(speaker_rgb);
+    let speaker_style = speaker_theme
+        .effective_accent_style()
+        .add_modifier(Modifier::BOLD);
+
     for preview in reducer.assistant_previews() {
         rows.push(RenderedRow {
             line: Line::from(vec![
-                Span::styled("▍ ", theme.streaming_rail()),
-                Span::styled("Capy", theme.accent_style().add_modifier(Modifier::BOLD)),
-                Span::styled(" streaming", theme.dim()),
+                Span::styled("▍ ", speaker_theme.effective_accent_style()),
+                Span::styled(format!("● {speaker_name}"), speaker_style),
+                Span::styled(" · streaming", theme.dim()),
             ]),
             is_streaming_rail: true,
             links: Vec::new(),
             extract_plain_links: false,
+            code_copy: None,
             tool_pill_id: None,
         });
         append_markdown_blocks(
             &mut rows,
             &preview.text,
-            Some(("▍ ", theme.streaming_rail())),
+            Some(("▍ ", speaker_theme.effective_accent_style())),
             true,
             theme,
             width,
@@ -737,6 +779,13 @@ fn append_committed_message(
 ) {
     match &msg.source {
         MessageSource::User => {
+            if msg_idx > 0 && state.density == UiDensity::Comfortable && max_cols >= 16 {
+                rows.push(plain_row(Line::from(Span::styled(
+                    "─".repeat(max_cols),
+                    theme.hairline(),
+                ))));
+                rows.push(blank_row());
+            }
             let author = msg
                 .author_name
                 .as_deref()
@@ -759,10 +808,18 @@ fn append_committed_message(
         }
         MessageSource::Assistant => {
             if !matches!(prev_source, Some(MessageSource::Assistant)) {
-                rows.push(plain_row(Line::from(Span::styled(
-                    "Capy",
-                    theme.accent_style().add_modifier(Modifier::BOLD),
-                ))));
+                let (speaker_name, speaker_rgb) = state.assistant_speaker();
+                let speaker_theme = theme.with_captain_tint(speaker_rgb);
+                let speaker_style = speaker_theme
+                    .effective_accent_style()
+                    .add_modifier(Modifier::BOLD);
+                rows.push(plain_row(build_assistant_header_line(
+                    &speaker_name,
+                    speaker_style,
+                    msg,
+                    max_cols,
+                    theme,
+                )));
             }
             append_markdown_blocks(rows, &msg.text, None, false, theme, width);
             append_attachments(
@@ -814,11 +871,12 @@ fn append_committed_message(
                 theme.subtle_text()
             };
             let mut pill_spans = vec![
+                Span::styled("┆ ", theme.hairline()),
                 Span::styled(format!("{glyph} "), glyph_style),
                 Span::styled(tool_name.clone(), name_style),
             ];
             if !summary.is_empty() {
-                let avail = max_cols.saturating_sub(tool_name.chars().count() + 5);
+                let avail = max_cols.saturating_sub(tool_name.chars().count() + 7);
                 if avail > 2 {
                     pill_spans.push(Span::styled(" · ", theme.dim()));
                     pill_spans.push(Span::styled(clip(&summary, avail), theme.dim()));
@@ -829,6 +887,7 @@ fn append_committed_message(
                 is_streaming_rail: false,
                 links: Vec::new(),
                 extract_plain_links: false,
+                code_copy: None,
                 tool_pill_id: Some(tool_id),
             });
             let showed_body = expanded && !msg.text.trim().is_empty();
@@ -836,7 +895,7 @@ fn append_committed_message(
                 append_plain_wrapped(
                     rows,
                     &msg.text,
-                    "  ▎ ",
+                    "┆   ▎ ",
                     theme.hairline(),
                     theme.dim(),
                     max_cols,
@@ -880,7 +939,66 @@ fn append_committed_message(
     }
 }
 
-/// Renders a user message inside a Capy-web tinted rounded bubble, auto-sized up to ~78% width.
+/// Builds a scannable assistant speaker header row: `● Falcon` (left, bold, Captain-tinted)
+/// plus quiet right-aligned model tag and/or `HH:MM` timestamp when available and space allows.
+fn build_assistant_header_line(
+    speaker_name: &str,
+    speaker_style: Style,
+    msg: &Message,
+    max_cols: usize,
+    theme: Theme,
+) -> Line<'static> {
+    let left_label = format!("● {speaker_name}");
+    let left_len = left_label.chars().count();
+
+    let time_tag = format_hhmm(&msg.created_at);
+    let model_tag = msg
+        .model
+        .as_deref()
+        .map(sanitize_single_line)
+        .filter(|s| !s.is_empty())
+        .map(|m| m.rsplit('/').next().unwrap_or(&m).to_owned());
+
+    let meta = match (model_tag, time_tag) {
+        (Some(m), Some(t)) if max_cols >= left_len + m.chars().count() + t.chars().count() + 6 => {
+            Some(format!("{m} · {t}"))
+        }
+        (_, Some(t)) if max_cols >= left_len + t.chars().count() + 3 => Some(t),
+        (Some(m), None) if max_cols >= left_len + m.chars().count() + 3 => Some(m),
+        _ => None,
+    };
+
+    let mut spans = vec![Span::styled(left_label, speaker_style)];
+    if let Some(meta_text) = meta {
+        let meta_len = meta_text.chars().count();
+        let gap = max_cols.saturating_sub(left_len + meta_len);
+        if gap >= 2 {
+            spans.push(Span::raw(" ".repeat(gap)));
+            spans.push(Span::styled(meta_text, theme.dim()));
+        }
+    }
+    Line::from(spans)
+}
+
+/// Extracts a compact `HH:MM` time label from an ISO-8601 timestamp string (e.g. `2026-12-11T02:24:06Z`).
+fn format_hhmm(iso: &str) -> Option<String> {
+    let t_pos = iso.find('T')?;
+    let time_part = iso.get(t_pos + 1..t_pos + 6)?;
+    let bytes = time_part.as_bytes();
+    if bytes.len() == 5
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b':'
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit()
+    {
+        Some(time_part.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Renders a user message inside a Capy-web tinted rounded bubble with a right-aligned `You` title.
 fn append_user_bubble(
     rows: &mut Vec<RenderedRow>,
     author: &str,
@@ -894,7 +1012,9 @@ fn append_user_bubble(
     } else {
         (max_cols * 78 / 100).max(24).min(max_cols)
     };
-    let inner_cap = max_bubble_w.saturating_sub(4).max(4);
+    let h_pad: usize = if max_bubble_w >= 36 { 2 } else { 1 };
+    let chrome = 2 + h_pad * 2;
+    let inner_cap = max_bubble_w.saturating_sub(chrome).max(4);
 
     let mut wrapped_lines: Vec<String> = Vec::new();
     for raw_line in clean.split('\n') {
@@ -917,29 +1037,30 @@ fn append_user_bubble(
         .unwrap_or(0);
     let min_inner = (label_len + 3).min(inner_cap);
     let actual_inner = max_line_len.max(min_inner).min(inner_cap);
-    let bubble_w = actual_inner + 4;
+    let bubble_w = actual_inner + chrome;
     let left_pad = max_cols.saturating_sub(bubble_w);
     let pad_str = " ".repeat(left_pad);
+    let inner_pad = " ".repeat(h_pad);
 
     let border_style = theme.user_bubble_border();
     let label_style = theme.user_bubble_label();
     let body_style = theme.user_bubble_text();
 
-    // Top border: ╭─ You ──────────╮
+    // Right-aligned top border: ╭────────────────── You ─╮
     let top_fill = bubble_w.saturating_sub(label_len + 5);
     let mut top_spans = Vec::new();
     if left_pad > 0 {
         top_spans.push(Span::raw(pad_str.clone()));
     }
-    top_spans.push(Span::styled("╭─", border_style));
-    top_spans.push(Span::styled(format!(" {label} "), label_style));
     top_spans.push(Span::styled(
-        format!("{}╮", "─".repeat(top_fill)),
+        format!("╭{}", "─".repeat(top_fill)),
         border_style,
     ));
+    top_spans.push(Span::styled(format!(" {label} "), label_style));
+    top_spans.push(Span::styled("─╮", border_style));
     rows.push(plain_row(Line::from(top_spans)));
 
-    // Body rows: │ <text padded to actual_inner> │
+    // Body rows: │  <text padded to actual_inner>  │
     for line_text in wrapped_lines {
         let used = line_text.chars().count();
         let right_pad = actual_inner.saturating_sub(used);
@@ -948,23 +1069,23 @@ fn append_user_bubble(
             spans.push(Span::raw(pad_str.clone()));
         }
         spans.push(Span::styled("│", border_style));
-        spans.push(Span::styled(" ", body_style));
+        spans.push(Span::styled(inner_pad.clone(), body_style));
         spans.push(Span::styled(line_text, body_style));
         if right_pad > 0 {
             spans.push(Span::styled(" ".repeat(right_pad), body_style));
         }
-        spans.push(Span::styled(" ", body_style));
+        spans.push(Span::styled(inner_pad.clone(), body_style));
         spans.push(Span::styled("│", border_style));
         rows.push(linkable_plain_row(Line::from(spans)));
     }
 
-    // Bottom border: ╰────────────────╯
+    // Bottom border: ╰────────────────────────╯
     let mut bot_spans = Vec::new();
     if left_pad > 0 {
         bot_spans.push(Span::raw(pad_str));
     }
     bot_spans.push(Span::styled(
-        format!("╰{}╯", "─".repeat(actual_inner + 2)),
+        format!("╰{}╯", "─".repeat(bubble_w.saturating_sub(2))),
         border_style,
     ));
     rows.push(plain_row(Line::from(bot_spans)));
@@ -1077,6 +1198,7 @@ fn append_markdown_blocks(
                 is_streaming_rail,
                 links: Vec::new(),
                 extract_plain_links: false,
+                code_copy: None,
                 tool_pill_id: None,
             });
         }
@@ -1085,19 +1207,30 @@ fn append_markdown_blocks(
 
     for (block_idx, block) in blocks.into_iter().enumerate() {
         if block_idx > 0 {
-            push_prefixed_line(rows, Line::default(), Vec::new(), rail, is_streaming_rail);
+            push_prefixed_line(
+                rows,
+                Line::default(),
+                Vec::new(),
+                None,
+                rail,
+                is_streaming_rail,
+            );
         }
         match block {
             MarkdownBlock::Prose(prose) => {
                 let prose_lines = render_prose_segment_with_links(&prose, theme, content_width);
                 for (line, row_links) in prose_lines {
-                    push_prefixed_line(rows, line, row_links, rail, is_streaming_rail);
+                    push_prefixed_line(rows, line, row_links, None, rail, is_streaming_rail);
                 }
             }
             MarkdownBlock::CodeFence { lang, code, closed } => {
-                let card_lines = render_code_card(&lang, &code, closed, content_width, theme);
-                for line in card_lines {
-                    push_prefixed_line(rows, line, Vec::new(), rail, is_streaming_rail);
+                let card = render_code_card_with_meta(&lang, &code, closed, content_width, theme);
+                for (row_idx, line) in card.lines.into_iter().enumerate() {
+                    let row_copy = card
+                        .copy_button
+                        .filter(|(btn_row, _, _)| *btn_row == row_idx)
+                        .map(|(_, col, w)| (col, w, code.clone()));
+                    push_prefixed_line(rows, line, Vec::new(), row_copy, rail, is_streaming_rail);
                 }
             }
         }
@@ -1108,6 +1241,7 @@ fn push_prefixed_line(
     rows: &mut Vec<RenderedRow>,
     line: Line<'static>,
     mut row_links: Vec<RowLink>,
+    mut code_copy: Option<(u16, u16, String)>,
     rail: Option<(&'static str, Style)>,
     is_streaming_rail: bool,
 ) {
@@ -1115,6 +1249,9 @@ fn push_prefixed_line(
         let rail_w = u16::try_from(display_width(r)).unwrap_or(2);
         for rl in &mut row_links {
             rl.col_offset = rl.col_offset.saturating_add(rail_w);
+        }
+        if let Some((col, _, _)) = &mut code_copy {
+            *col = col.saturating_add(rail_w);
         }
         let mut spans = Vec::with_capacity(line.spans.len() + 1);
         spans.push(Span::styled(r, st));
@@ -1128,6 +1265,7 @@ fn push_prefixed_line(
         is_streaming_rail,
         links: row_links,
         extract_plain_links: false,
+        code_copy,
         tool_pill_id: None,
     });
 }
@@ -1494,6 +1632,7 @@ fn plain_row(line: Line<'static>) -> RenderedRow {
         is_streaming_rail: false,
         links: Vec::new(),
         extract_plain_links: false,
+        code_copy: None,
         tool_pill_id: None,
     }
 }
@@ -1504,6 +1643,7 @@ fn linkable_plain_row(line: Line<'static>) -> RenderedRow {
         is_streaming_rail: false,
         links: Vec::new(),
         extract_plain_links: true,
+        code_copy: None,
         tool_pill_id: None,
     }
 }

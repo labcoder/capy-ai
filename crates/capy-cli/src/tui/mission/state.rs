@@ -308,6 +308,7 @@ pub struct MissionHitMap {
     pub tab_overview: Rect,
     pub sidebar_area: Rect,
     pub tree_rows: Vec<TreeHitRow>,
+    pub links: Vec<(Rect, String)>,
     pub digest_area: Rect,
     pub inbox_list_area: Rect,
     pub inbox_rows: Vec<(Rect, usize)>,
@@ -746,7 +747,11 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
         MissionAction::SnapshotLoaded { captains, threads } => {
             state.refreshing_snapshot = false;
             state.refreshed_secs_ago = 0;
-            state.tree.apply_snapshot(captains, threads);
+            if let Some(auto_cap_id) = state.tree.apply_snapshot(captains, threads)
+                && state.tree.expand_captain(&auto_cap_id)
+            {
+                effects.push(MissionEffect::LoadCaptainCrew(auto_cap_id));
+            }
             let cleared: Vec<String> = state
                 .inbox_reply_states
                 .keys()

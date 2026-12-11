@@ -311,7 +311,7 @@ enum CacheEntry {
     Loading,
     Ready {
         image: Arc<DynamicImage>,
-        encoded: Option<CachedProtocol>,
+        encoded: Vec<CachedProtocol>,
     },
     Failed(String),
     TooLarge,
@@ -426,7 +426,7 @@ impl ImageCache {
             id.clone(),
             CacheEntry::Ready {
                 image,
-                encoded: None,
+                encoded: Vec::new(),
             },
         );
         self.touch_lru(&id);
@@ -483,16 +483,14 @@ impl ImageCache {
             return None;
         }
 
-        let needs_encode = match self.entries.get(file_id) {
-            Some(CacheEntry::Ready {
-                encoded: Some(cached),
-                ..
-            }) => cached.protocol != protocol || cached.size != size || cached.is_tmux != is_tmux,
-            Some(CacheEntry::Ready { encoded: None, .. }) => true,
+        let has_match = match self.entries.get(file_id) {
+            Some(CacheEntry::Ready { encoded, .. }) => encoded
+                .iter()
+                .any(|c| c.protocol == protocol && c.size == size && c.is_tmux == is_tmux),
             _ => return None,
         };
 
-        if needs_encode {
+        if !has_match {
             let image = match self.entries.get(file_id) {
                 Some(CacheEntry::Ready { image, .. }) => Arc::clone(image),
                 _ => return None,
@@ -514,7 +512,11 @@ impl ImageCache {
                 ImageProtocol::Dither | ImageProtocol::Off => return None,
             };
             if let Some(CacheEntry::Ready { encoded, .. }) = self.entries.get_mut(file_id) {
-                *encoded = Some(CachedProtocol {
+                // Retain up to 2 simultaneous encodings (e.g. 2x1 sidebar thumb + 8x4 digest avatar).
+                if encoded.len() >= 2 {
+                    encoded.remove(0);
+                }
+                encoded.push(CachedProtocol {
                     protocol,
                     size,
                     is_tmux,
@@ -525,10 +527,10 @@ impl ImageCache {
 
         self.touch_lru(file_id);
         match self.entries.get(file_id) {
-            Some(CacheEntry::Ready {
-                encoded: Some(cached),
-                ..
-            }) => Some(&cached.sliced),
+            Some(CacheEntry::Ready { encoded, .. }) => encoded
+                .iter()
+                .find(|c| c.protocol == protocol && c.size == size && c.is_tmux == is_tmux)
+                .map(|c| &c.sliced),
             _ => None,
         }
     }

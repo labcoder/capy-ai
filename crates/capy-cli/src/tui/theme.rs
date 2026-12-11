@@ -412,13 +412,47 @@ impl Theme {
         }
     }
 
-    /// Language badge style in a code card header (`╭─ rust ──`).
+    /// Slightly lifted surface fill for the top header bar inside Capy-web code cards.
+    pub const fn code_header_bg(self) -> Option<Color> {
+        match self.effective_color() {
+            ColorSupport::TrueColor => Some(match self.preset {
+                ThemePreset::CapyWarm => Color::Rgb(42, 39, 29),
+                ThemePreset::Catppuccin => Color::Rgb(36, 36, 54),
+                ThemePreset::TokyoNight => Color::Rgb(32, 37, 56),
+                ThemePreset::CharmRose => Color::Rgb(44, 32, 46),
+                ThemePreset::Auto | ThemePreset::Mono => Color::Rgb(34, 39, 49),
+            }),
+            ColorSupport::Ansi256 => Some(Color::Indexed(236)),
+            ColorSupport::Ansi16 | ColorSupport::None => None,
+        }
+    }
+
+    /// Applies the code card header surface (when supported) onto `style`.
+    pub const fn on_code_header_bg(self, style: Style) -> Style {
+        match self.code_header_bg() {
+            Some(bg) => style.bg(bg),
+            None => style,
+        }
+    }
+
+    /// Language badge style inside the two-zone code card header bar.
     pub const fn code_lang_badge(self) -> Style {
-        if self.has_color() {
+        let base = if self.has_color() {
             Style::new().fg(self.subtle()).add_modifier(Modifier::BOLD)
         } else {
             Style::new().add_modifier(Modifier::BOLD)
-        }
+        };
+        self.on_code_header_bg(base)
+    }
+
+    /// Quiet interactive `⧉ Copy` button style inside the code card header bar.
+    pub const fn code_copy_button(self) -> Style {
+        let base = if self.has_color() {
+            Style::new().fg(self.subtle())
+        } else {
+            Style::new().add_modifier(Modifier::DIM)
+        };
+        self.on_code_header_bg(base)
     }
 
     /// Applies the code card background surface (when supported) onto a token style.
@@ -429,72 +463,83 @@ impl Theme {
         }
     }
 
-    /// Syntax highlighting color for language keywords.
+    /// Syntax highlighting color for keywords, shell commands, and Markdown headings (soft lavender).
     pub const fn syn_keyword(self) -> Style {
         let base = match self.effective_color() {
             ColorSupport::None => Style::new().add_modifier(Modifier::BOLD),
-            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(198, 120, 221)),
-            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(176)),
+            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(196, 154, 246)),
+            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(183)),
             ColorSupport::Ansi16 => Style::new().fg(Color::Magenta),
         };
         self.on_code_bg(base)
     }
 
-    /// Syntax highlighting color for types and `PascalCase` symbols.
+    /// Syntax highlighting color for types, `PascalCase` symbols, and Markdown inline code (cool mint).
     pub const fn syn_type(self) -> Style {
         let base = match self.effective_color() {
             ColorSupport::None => Style::new(),
-            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(229, 192, 123)),
-            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(180)),
+            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(118, 214, 198)),
+            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(116)),
+            ColorSupport::Ansi16 => Style::new().fg(Color::Cyan),
+        };
+        self.on_code_bg(base)
+    }
+
+    /// Syntax highlighting color for string literals and Markdown emphasis (warm peach/amber).
+    pub const fn syn_string(self) -> Style {
+        let base = match self.effective_color() {
+            ColorSupport::None => Style::new(),
+            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(240, 188, 128)),
+            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(216)),
             ColorSupport::Ansi16 => Style::new().fg(Color::Yellow),
         };
         self.on_code_bg(base)
     }
 
-    /// Syntax highlighting color for string and char literals.
-    pub const fn syn_string(self) -> Style {
-        let base = match self.effective_color() {
-            ColorSupport::None => Style::new(),
-            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(152, 195, 121)),
-            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(114)),
-            ColorSupport::Ansi16 => Style::new().fg(Color::Green),
-        };
-        self.on_code_bg(base)
-    }
-
-    /// Syntax highlighting color for comments.
+    /// Syntax highlighting color for comments and Markdown blockquotes (muted slate).
     pub const fn syn_comment(self) -> Style {
         let base = match self.effective_color() {
             ColorSupport::None => Style::new().add_modifier(Modifier::DIM),
             ColorSupport::TrueColor => Style::new()
-                .fg(Color::Rgb(114, 122, 138))
+                .fg(Color::Rgb(124, 134, 154))
                 .add_modifier(Modifier::ITALIC),
             ColorSupport::Ansi256 => Style::new()
-                .fg(Color::Indexed(243))
+                .fg(Color::Indexed(244))
                 .add_modifier(Modifier::ITALIC),
             ColorSupport::Ansi16 => Style::new().fg(Color::DarkGray),
         };
         self.on_code_bg(base)
     }
 
-    /// Syntax highlighting color for numeric literals.
+    /// Syntax highlighting color for numeric literals (warm coral/apricot).
     pub const fn syn_number(self) -> Style {
         let base = match self.effective_color() {
             ColorSupport::None => Style::new(),
-            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(209, 154, 102)),
-            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(173)),
+            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(236, 158, 126)),
+            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(209)),
             ColorSupport::Ansi16 => Style::new().fg(Color::Yellow),
         };
         self.on_code_bg(base)
     }
 
-    /// Syntax highlighting color for macros, attributes, keys, variables, and decorators.
+    /// Syntax highlighting color for flags, macros, attributes, keys, and variables (cool mint/teal).
     pub const fn syn_macro(self) -> Style {
         let base = match self.effective_color() {
             ColorSupport::None => Style::new(),
-            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(97, 175, 239)),
-            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(75)),
+            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(108, 208, 194)),
+            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(80)),
             ColorSupport::Ansi16 => Style::new().fg(Color::Cyan),
+        };
+        self.on_code_bg(base)
+    }
+
+    /// Syntax highlighting color for shell paths/arguments, identifiers, and Markdown links (soft blue).
+    pub const fn syn_arg(self) -> Style {
+        let base = match self.effective_color() {
+            ColorSupport::None => Style::new(),
+            ColorSupport::TrueColor => Style::new().fg(Color::Rgb(132, 186, 248)),
+            ColorSupport::Ansi256 => Style::new().fg(Color::Indexed(111)),
+            ColorSupport::Ansi16 => Style::new().fg(Color::Blue),
         };
         self.on_code_bg(base)
     }
