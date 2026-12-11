@@ -328,7 +328,9 @@ async fn run_event_loop(
     while !state.should_quit {
         rt.motion.set_ambient_motion(state.has_ambient_backdrop());
         let motion_tick = rt.motion.next_tick();
-        let splash_delay = if state.splash.active {
+        let splash_delay = if state.splash.active
+            && state.splash.mode == crate::tui::dither::SplashMode::Startup
+        {
             Some(Duration::from_millis(
                 crate::tui::dither::SPLASH_DURATION_MS.saturating_sub(state.splash.elapsed_ms),
             ))
@@ -372,7 +374,9 @@ async fn run_event_loop(
                 motion_ticked = true;
             }
             () = sleep_or_pending(splash_delay) => {
-                if state.splash.active {
+                if state.splash.active
+                    && state.splash.mode == crate::tui::dither::SplashMode::Startup
+                {
                     state.splash.dismiss();
                     state.dirty = true;
                 }

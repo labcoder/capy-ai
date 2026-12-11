@@ -125,7 +125,7 @@ impl SlashCommand {
         match self {
             Self::Model => "Open model picker (optional filter)",
             Self::Theme => "Cycle or select color theme preset",
-            Self::Splash => "Bring up Capy splash (or on/off)",
+            Self::Splash => "Open Capy screensaver (or on/off)",
             Self::Compact => "Toggle comfortable / compact density",
             Self::Density => "Set or toggle UI density",
             Self::Images => "Cycle or set inline image mode",
