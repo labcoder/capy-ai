@@ -1,23 +1,22 @@
-# capy-ai
+# capy
 
-An unofficial CLI and terminal UI for [Capy AI](https://capy.ai), written in Rust.
+[![CI](https://github.com/labcoder/capy-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/labcoder/capy-ai/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/capy-ai.svg)](https://crates.io/crates/capy-ai)
+[![npm](https://img.shields.io/npm/v/@capy-ai/cli.svg)](https://www.npmjs.com/package/@capy-ai/cli)
+[![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-`capy` talks to the Capy public API from your terminal: browse projects, captains
-and crews, read and send thread messages, stream live agent output, run full-screen
-Mission Control with `capy tui`, or sit in a single thread with `capy attach`
-as a live pane next to your editor.
+A fast, scriptable CLI and terminal UI for [Capy AI](https://capy.ai), written in Rust.
 
-> **Status: v0.2.0 complete — full CLI, `capy attach`, `capy tui` Mission Control (Views 1–4), inline Kitty Graphics previews, and `capy rex`.**
-> The `capy-api` HTTP/SSE client, terminal protocol layer, full CLI commands
-> (`auth`, `config`, `doctor`, `projects`, `captains`, `threads`,
-> `send`, `messages`, `tail`, `subagents`, `attachments`, `issues`,
-> `reviews`, `usage`), `capy attach`, `capy tui` Mission Control (Captains &
-> indented crew tree, live chat, digest inspector, Needs-You inbox, Snapshot
-> Project Overview, interactive `[4] Map` topology flowchart, `<80 col` Rex iOS mode), inline Kitty Graphics / half-block
-> attachment previews (`--images`, `g` toggle), and
-> `capy rex install|uninstall|status` are implemented.
+`capy` talks to the Capy public API from your terminal: list projects and Captains,
+read and send thread messages, stream live agent output, and drive a full-screen
+Mission Control with `capy tui` or a single-thread live pane with `capy attach`.
+Piped output is stable TSV or JSON, so it composes with `jq`, `fzf`, and scripts;
+on an interactive TTY, bare `capy` opens Mission Control.
 
-Not affiliated with Capy. Built because a terminal is a good place to work.
+![capy --help](docs/assets/cli-help.svg)
+
+Not affiliated with Capy.
 
 ## Install
 
@@ -68,63 +67,92 @@ cargo install capy-ai
 
 ### Direct binaries
 
-Prebuilt archives (`.tar.gz`, `.zip`), `install.sh`, `install.ps1`, and `SHA256SUMS.txt` are attached to every [GitHub Release](https://github.com/labcoder/capy-ai/releases/latest).
-For the quick install scripts, set `CAPY_VERSION=vX.Y.Z` to pin a release or `CAPY_INSTALL_DIR` to customize the install directory.
+Prebuilt archives (`.tar.gz`, `.zip`), `install.sh`, `install.ps1`, and
+`SHA256SUMS.txt` are attached to every
+[GitHub Release](https://github.com/labcoder/capy-ai/releases/latest).
+Set `CAPY_VERSION=vX.Y.Z` to pin a release or `CAPY_INSTALL_DIR` to change the
+install directory used by the quick install scripts.
 
-## Quickstart
-
-```sh
-capy auth login                 # store an API key in ~/.config/capy/config.toml
-capy projects ls                # see what you have access to
-capy threads ls --needs-you     # what is waiting on you
-capy issues ls --open           # browse open issues across projects
-capy reviews show owner/repo#10 # inspect PR review findings
-capy usage balance              # check spendable USD credit balance
-capy send <THREAD_ID> "Ship it" # message a thread
-capy tail <THREAD_ID>           # stream live events over SSE
-capy                            # launches full-screen Mission Control on an interactive TTY
-capy tui                        # explicit Mission Control launch (supports --project, --view, …)
-capy attach <THREAD_ID>         # live pane: transcript, subagents, composer
-```
-
-## Repository layout
-
-```
-crates/capy-api/   pure async HTTP + SSE client for api.capy.ai (no terminal code)
-crates/capy-cli/   the `capy` binary: CLI parsing, rendering, TUI, Rex integration
-docs/user/         user-facing documentation
-docs/dev/          architecture notes and design decisions
-```
-
-The crate name stays `capy-ai` (shipping the `capy` binary) so `cargo install
-capy-ai` keeps working, even though the source lives in `crates/capy-cli`.
-
-## Developing
-
-Requires Rust 1.88+ (stable) with the `rustfmt` and `clippy` components.
+## Quick start
 
 ```sh
-cargo build --workspace
-cargo fmt --all                    # format
-cargo fmt --all -- --check         # verify formatting
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo run --bin capy -- --help
+capy auth login                  # store an API key (or export CAPY_API_KEY)
+capy                             # Mission Control: Captains, crew, chat, inbox, map
+capy threads ls --needs-you      # see what is waiting on you
+capy attach <THREAD_ID>          # live pane for one thread: transcript + composer
+capy send <THREAD_ID> "Ship it"  # message a thread
+capy rex install                 # optional: wire capy into Rex
 ```
 
-CI runs the same three checks on every push to `main` and every pull request.
-Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
+Talk to your Captain from Mission Control (View 1), the Inbox (View 2), or by
+attaching to a thread directly. `capy --help` lists every command, and
+`capy <COMMAND> --help` documents its flags.
+
+## Features
+
+- **Scriptable CLI** for auth and config, projects, Captains and crews, threads,
+  messages, attachments, subagents, issues, PR reviews, models, and usage.
+  Human-readable tables on a TTY, TSV when piped, `--json` for one JSON document
+  (or NDJSON for streams), `--quiet` for IDs only.
+- **Live SSE tailing** with `Last-Event-ID` resume, bounded retry, and a
+  `--until-run` mode that exits `10` when the run needs you and `11` when it fails.
+- **`capy attach`** ([guide](docs/user/tui.md)): a single-thread pane with a
+  Markdown transcript, streaming rail, tool pills, subagent drawer, multiline
+  composer, delivery modes, model picker, and inline image previews.
+
+  ![capy attach --help](docs/assets/attach-help.svg)
+
+- **`capy tui` Mission Control** ([guide](docs/user/tui.md)): four views over
+  live API snapshots.
+
+  ![capy tui --help](docs/assets/tui-help.svg)
+
+  - **Captains & Chat** with an expandable indented crew tree and a Captain
+    digest inspector.
+  - **Inbox** of every `needsYou` ask, with inline replies for conversation asks.
+  - **Overview** of projects, open issues by workflow state, and credit balance.
+  - **Map**, an interactive Project → Captain → Crew topology flowchart that
+    collapses into a vertical tree below 80 columns.
+
+  ![Mission Control Map view (illustrative)](docs/assets/mission-control-map.svg)
+
+- **Rex integration** ([guide](docs/user/rex.md)): `capy rex install` adds a
+  version-stamped `capy.lua`, a managed `init.lua` block, a floating HUD
+  (`Cmd+Shift+C`), native Command Palette actions, and strict allowlisted resume
+  rules. `capy` works in Rex (or any terminal) without it.
+- **Themes, splash, and calm motion**: six presets that keep the terminal
+  background transparent, a Bayer-Braille Capy splash and screensaver, Captain
+  avatar accents, and motion capped at 8 fps with `--reduced-motion` support.
+- **Honest terminal behaviour**: OSC 7501 status, OSC 7577 resume, OSC 8 links,
+  and OSC 52 copy are emitted only when the terminal supports them; `--no-osc`
+  turns them all off.
 
 ## Documentation
 
-- [User guide](docs/user/README.md) — how `capy` works and what each command does.
-- [CLI reference](docs/user/cli.md) — auth, config, commands, piping/JSON/TSV, and exit codes.
-- [Live TUI guide](docs/user/tui.md) — using `capy tui` Mission Control and `capy attach`, focus-modal keybindings, delivery modes, and safe paste attachments.
-- [Rex integration guide](docs/user/rex.md) — `capy rex install|uninstall|status`, floating HUD, Command Palette actions, resume rules, and `rex terminfo setup`.
-- [Architecture](docs/dev/architecture.md) — crate boundaries, data flow, and
-  the decisions behind them.
-- [TUI architecture](docs/dev/tui-architecture.md) — TEA loop, 1+1 SSE budget, `tachyonfx` motion, and `Osc8Backend`.
-- [Releasing](docs/dev/releasing.md) — tagging a release, required secrets, and how the npm/Homebrew/crates.io pipeline works.
+- **Users** start at [docs/user/README.md](docs/user/README.md).
+  - [CLI reference](docs/user/cli.md): every command group, output modes, and exit codes.
+  - [TUI guide](docs/user/tui.md): Mission Control views, `capy attach`, keybindings, slash commands, themes.
+  - [Rex integration](docs/user/rex.md): install, HUD, palette actions, resume rules.
+  - [Rust API](docs/user/api.md): using the `capy-api` crate as a library.
+- **Contributors** start at [docs/dev/architecture.md](docs/dev/architecture.md).
+  - [TUI architecture](docs/dev/tui-architecture.md)
+  - [Terminal protocols](docs/dev/protocols.md)
+  - [Design principles](docs/dev/principles.md)
+  - [Testing](docs/dev/testing.md)
+
+## Contributing
+
+This project is not accepting outside contributions, but issues and bug reports
+are welcome on [GitHub](https://github.com/labcoder/capy-ai/issues). If you build
+from source, run the same checks CI runs:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## License
 

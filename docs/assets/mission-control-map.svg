@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-label="Illustrative Mission Control Map view">
+  <rect width="960" height="420" rx="10" fill="#12141a"/>
+  <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="13">
+    <text x="32" y="34" fill="#7d8590">[1] Captains</text>
+    <text x="150" y="34" fill="#7d8590">[2] Inbox</text>
+    <text x="250" y="34" fill="#7d8590">[3] Overview</text>
+    <text x="372" y="34" fill="#e6edf3" font-weight="bold">[4] Map</text>
+    <text x="928" y="34" fill="#7d8590" text-anchor="end">refreshed 3s ago</text>
+    <line x1="32" y1="48" x2="928" y2="48" stroke="#30363d"/>
+
+    <text x="36" y="80" fill="#7d8590">PROJECT</text>
+    <text x="360" y="80" fill="#7d8590">CAPTAIN</text>
+    <text x="684" y="80" fill="#7d8590">CREW</text>
+
+    <rect x="36" y="96" width="240" height="64" rx="6" fill="#161b22" stroke="#2dd4bf" stroke-opacity="0.55"/>
+    <rect x="48" y="108" width="58" height="20" rx="4" fill="#2dd4bf" fill-opacity="0.16"/>
+    <text x="56" y="123" fill="#2dd4bf" font-weight="bold">REXC</text>
+    <text x="118" y="123" fill="#e6edf3">Rex Capy</text>
+    <text x="48" y="146" fill="#7d8590">2 captains · 7 threads</text>
+
+    <rect x="360" y="96" width="240" height="84" rx="6" fill="#161b22" stroke="#f59e0b" stroke-opacity="0.55"/>
+    <circle cx="374" cy="112" r="4" fill="#3fb950"/>
+    <text x="386" y="117" fill="#e6edf3" font-weight="bold">Falcon</text>
+    <text x="374" y="140" fill="#7d8590">jam_01K4… · 4 crew</text>
+    <text x="374" y="162" fill="#7d8590">● working</text>
+    <rect x="520" y="104" width="34" height="18" rx="4" fill="#f59e0b" fill-opacity="0.16"/>
+    <text x="530" y="118" fill="#f59e0b">!2</text>
+
+    <rect x="684" y="96" width="240" height="56" rx="6" fill="#161b22" stroke="#30363d"/>
+    <circle cx="698" cy="114" r="4" fill="#3fb950"/>
+    <text x="710" y="119" fill="#e6edf3">Docs overhaul</text>
+    <text x="698" y="140" fill="#7d8590">jam_01K4… · working</text>
+
+    <rect x="684" y="168" width="240" height="56" rx="6" fill="#161b22" stroke="#f59e0b" stroke-opacity="0.7"/>
+    <circle cx="698" cy="186" r="4" fill="#f59e0b"/>
+    <text x="710" y="191" fill="#e6edf3">Release highlights</text>
+    <text x="698" y="212" fill="#7d8590">jam_01K4… · needs you</text>
+
+    <rect x="684" y="240" width="240" height="56" rx="6" fill="#161b22" stroke="#30363d"/>
+    <circle cx="698" cy="258" r="4" fill="#7d8590"/>
+    <text x="710" y="263" fill="#e6edf3">TUI polish</text>
+    <text x="698" y="284" fill="#7d8590">jam_01K4… · idle</text>
+
+    <path d="M276 128 H318 V114 H360" fill="none" stroke="#30363d"/>
+    <path d="M318 114 H352" fill="none" stroke="#30363d" marker-end="url(#arrow)"/>
+    <path d="M600 138 H642 V124 H684" fill="none" stroke="#30363d"/>
+    <path d="M642 124 H676" fill="none" stroke="#30363d" marker-end="url(#arrow)"/>
+    <path d="M642 138 V196 H684" fill="none" stroke="#30363d"/>
+    <path d="M642 138 V268 H684" fill="none" stroke="#30363d"/>
+
+    <line x1="32" y1="330" x2="928" y2="330" stroke="#30363d"/>
+    <text x="36" y="360" fill="#7d8590">h/l columns · j/k select · d digest · Enter open · r refresh · q quit</text>
+    <text x="36" y="392" fill="#484f58">Illustrative layout of the Map view (not a live capture).</text>
+  </g>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 0 L8 4 L0 8 z" fill="#30363d"/>
+    </marker>
+  </defs>
+</svg>

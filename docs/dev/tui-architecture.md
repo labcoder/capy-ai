@@ -1,164 +1,243 @@
-# TUI Architecture (`capy attach` & `capy tui`)
+# TUI architecture (`capy attach` and `capy tui`)
 
-Both `capy attach` and `capy tui` (Mission Control) are built directly on
-`ratatui 0.30.2`, `crossterm 0.29`, `ratatui-textarea 0.9.5`,
-`tui-markdown 0.3.13` (`default-features = false`, avoiding
-`syntect`/`onig`/`two-face`), `ratatui-image 12.0.0`
-(`default-features = false, features = ["crossterm"]`, avoiding `chafa-dyn`
-and C/cmake dependencies), and `tachyonfx 0.25.3`
-(`default-features = false, features = ["std-duration"]`).
+Both UIs are built directly on `ratatui 0.30`, `crossterm 0.29`,
+`ratatui-textarea 0.9`, `tui-markdown 0.3` (`default-features = false`,
+avoiding `syntect`/`onig`/`two-face`), `ratatui-image 12`
+(`default-features = false`, avoiding `chafa-dyn` and C/cmake dependencies), and
+`tachyonfx 0.25` (`default-features = false`, `std-duration`).
 
-The entire TUI layer compiles with `#![forbid(unsafe_code)]`, maintains a single
-`ratatui-core` version across the dependency tree, and keeps every state
-transition pure and synchronous so all contracts are tested offline against
-Ratatui's `TestBackend`.
+The whole TUI layer compiles with `#![forbid(unsafe_code)]`, keeps a single
+`ratatui-core` version in the dependency tree, and keeps every state transition
+pure and synchronous so contracts are tested offline against Ratatui's
+`TestBackend`.
 
 ## Module map
 
 ```
 crates/capy-cli/src/tui/
-  mod.rs             AttachParams, MissionParams, MissionView + public exports
+  mod.rs             AttachParams, MissionParams, MissionView, public exports
   theme.rs           monochrome chrome, one semantic accent, transparent StyleSheet
-  images.rs          ImageMode, non-mutating protocol picker, 16-entry LRU ImageCache
-  keymap.rs          capy attach Focus × KeyEvent -> KeyAction router
-  motion.rs          tachyonfx calm motion controller, <= 8 fps rail, FocusLost pause
+  images.rs          ImageMode, non-mutating protocol picker, LRU ImageCache
+  dither.rs          8x8 Bayer matrix, Braille rendering for the splash and avatars
+  keymap.rs          capy attach: Focus x KeyEvent -> KeyAction
+  motion.rs          tachyonfx controller, <= 8 fps rail, FocusLost pause
   osc_backend.rs     Osc8Backend<B> post-render hyperlink stamper + DEC 2026 markers
-  paste.rs           local file paste detection & explicit attach-chip confirmation
-  modal.rs           capy attach Command Palette, Model Picker, and Help state
+  osc_sync.rs        OSC 7501 / OSC 7577 emission, URL open
+  paste.rs           local file paste detection and attach-chip confirmation
+  selection.rs       rendered-viewport capture, text selection, OSC 52 copy
+  slash.rs           slash-command parsing and completion metadata
+  modal.rs           capy attach palette, model picker, and help state
   state.rs           pure TEA AttachState / AttachAction / AttachEffect / reduce
-  stream_worker.rs   shared 1+1 SSE loop with burst coalescing & 429 polling fallback
-  osc_sync.rs        OSC 7501 (Attach & Dashboard root-only), OSC 7577 resume/clear, URL open
-  runner.rs          capy attach TEA event loop + shared input reader & sleep helpers
+  stream_worker.rs   shared 1+1 SSE loop, burst coalescing, 429 polling fallback
+  runner.rs          capy attach event loop, input reader, draw_frame
   widgets/
-    mod.rs           shared responsive chat layout helpers
+    mod.rs           shared responsive layout helpers (NARROW_BREAKPOINT = 80)
     header.rs        1-line thread status header (credits labeled as credits)
-    transcript.rs    Markdown + streaming rail (▍) + tool pills + honest ask banner + link extraction
-    subagents.rs     collapsible drawer for root thread + child subagents
-    composer.rs      ratatui-textarea + delivery pill + explicit paste attach chips
-    modal.rs         Command Palette, Model Picker, and Help overlay
-  mission/           capy tui Mission Control (reuses AttachState & tui/widgets/*)
-    mod.rs           MissionParams, MissionView + exports
-    keymap.rs        strict MissionFocus × MissionView × KeyEvent router
-    tree.rs          Captains + expandable indented Crew Tree + non-double-counted badge math
-    digest.rs        Captain NOTES.md / DIGEST.md inspector (tui-markdown + scroll + OSC 8)
-    inbox.rs         Needs-You Inbox queue, all ThreadAskKind gates, inline reply composer
-    overview.rs      View 3 Snapshot Project Overview (projects, open issues, usage balance)
-    map.rs           View 4 interactive Project -> Captain -> Crew topology flowchart & <80 col tree
-    modal.rs         Mission Command Palette, Model Picker, and Help state machine
-    actions.rs       synchronous key, paste, mouse, and view/pane navigation handlers
-    state.rs         pure TEA MissionState (embeds Option<AttachState>) + reduce()
-    loader.rs        bounded 2-call snapshot refresh, lazy crew/digest, 1+1 SSE coordination
-    view.rs          responsive >=80 col split / <80 col single-column layout + modals
-    runner.rs        Mission Control TEA event loop, FocusLost timer pause, root-only OSC 7501
+    transcript.rs    Markdown, streaming rail, tool pills, ask banner, link extraction
+    subagents.rs     collapsible root + child subagent drawer
+    composer.rs      ratatui-textarea, delivery pill, paste attach chips
+    modal.rs         palette, model picker, help overlay
+    code_block.rs    fenced code cards with copy affordance
+    links.rs         link span extraction
+  mission/           capy tui Mission Control (reuses AttachState and tui/widgets/*)
+    mod.rs           MissionParams, MissionView, exports
+    keymap.rs        MissionFocus x MissionView x KeyEvent router
+    tree.rs          Captains, indented crew tree, non-double-counted badge math
+    digest.rs        Captain NOTES.md / DIGEST.md inspector
+    inbox.rs         Needs-You queue, every ThreadAskKind, inline reply
+    overview.rs      View 3 snapshot (projects, open issues, usage balance)
+    map.rs           View 4 Project -> Captain -> Crew flowchart and < 80 col tree
+    modal.rs         palette, model picker, help state machine
+    actions.rs       key, paste, mouse, and view/pane navigation handlers
+    state.rs        pure TEA MissionState (embeds Option<AttachState>) + reduce
+    loader.rs        bounded snapshot refresh, lazy crew/digest, 1+1 SSE coordination
+    view.rs          >= 80 col split / < 80 col single-column layout + modals
+    runner.rs        Mission Control event loop, FocusLost pause, root-only OSC 7501
 ```
 
-## `capy tui` Mission Control architecture
+## Render loop
+
+`capy attach` and `capy tui` share the same shape:
+
+1. Poll crossterm for input every **25 ms** (`INPUT_POLL_INTERVAL`), or park
+   until a stream frame or timer arrives.
+2. Translate input, stream frames, and ticks into `AttachAction` /
+   `MissionAction` values.
+3. Run the pure `reduce` function, which returns effects (`AttachEffect` /
+   `MissionEffect`) instead of performing I/O.
+4. Execute effects in the runner (spawn or abort a stream, send a message,
+   open a URL, write OSC).
+5. Draw **only when the state is dirty or a motion tick fired**, then stamp
+   hyperlinks and flush inside DEC Mode 2026 synchronized output.
 
 ```mermaid
-flowchart LR
-    input[Input Thread<br/>crossterm poll] -->|Event| loop[Mission Event Loop<br/>mission/runner.rs]
-    snap[Bounded Snapshot Timer<br/>30s focused / paused on FocusLost] -->|2 GETs: captains + threads| loop
-    sse[Single Focused Thread SSE<br/>+ <=1 Expanded Subagent SSE] -->|Coalesced Batch<br/>tagged with thread_id| loop
-    motion_t[Motion Timer<br/>0 FPS idle / unfocused] -->|Tick| loop
-    loop -->|MissionAction| reduce[Pure reduce<br/>mission/state.rs]
-    reduce -->|embeds| attach[AttachState<br/>tui/state.rs]
-    reduce -->|MissionEffect| fx[loader.rs Workers<br/>abort prev SSE on switch]
-    reduce -->|MissionSummary| osc[Root-Only OSC 7501<br/>OwnershipMode::Dashboard]
-    reduce -->|dirty| render[mission/view.rs +<br/>reused tui/widgets/* +<br/>MotionController::apply]
-    render -->|pure-text Buffer| term[Osc8Backend +<br/>DEC 2026 Sync Output]
+sequenceDiagram
+    participant Term as Terminal (crossterm)
+    participant Loop as Event loop (runner.rs)
+    participant Reduce as reduce (state.rs)
+    participant Fx as Effects (stream, OSC, clipboard)
+    participant View as View (ratatui widgets)
+    participant Back as Osc8Backend
+
+    Term->>Loop: key / mouse / paste / resize / focus
+    Loop->>Reduce: Action
+    Reduce-->>Loop: new state + Vec<Effect>
+    Loop->>Fx: execute effects
+    Loop->>View: draw when state.dirty
+    View-->>Back: Buffer with pure-text cells
+    Back-->>Term: DEC 2026 sync + stamped OSC 8 links
 ```
 
-## Focus-modal & narrow-viewport state machine (`capy tui`)
+One frame is a pure function of state plus a `RenderedViewport` snapshot.
+Nothing in a widget performs network or filesystem I/O.
+
+## State ownership
+
+- `AttachState` owns everything for one thread: transcript and reducer, composer
+  textarea, stream health, subagents, modal and slash state, image cache keys,
+  selection, theme, density, and the dirty flag.
+- `MissionState` owns the snapshot (Captains, grouped threads, loaded crew),
+  the active view and focus, and `Option<AttachState>` for the focused chat. The
+  embedded attach state is replaced on thread switch, which is why switching is
+  instant and why stale SSE frames can be dropped by `thread_id`.
+- `reduce` never calls the network, the clock, or the terminal. Effects are
+  values: `SpawnStream`, `AbortStream`, `SendMessage`, `OpenUrl`,
+  `CopyToClipboard`, `EmitOsc`, and friends. The runner is the only place that
+  performs them, which is what makes the reducer testable without a terminal.
+- The 30-second snapshot timer and the motion controller live in the runner, not
+  in state; `FocusLost` (`CSI ?1004`) pauses both.
+
+## Focus routing
+
+Focus is an explicit enum, never inferred from the last key:
+
+- `capy attach`: `Focus::{Sidebar, Transcript, Composer, Subagents, Digest, Modal}`.
+- `capy tui`: the same set via `MissionFocus`, combined with the active
+  `MissionView`, so a key can mean different things in View 1 and View 4.
+
+`keymap.rs` is a pure `match` over `(focus, view, key)`. Rules that keep it
+collision-free:
+
+- `Ctrl+M` is never bound: legacy terminals send it as Enter (`0x0D`).
+- `Ctrl+D` and `Ctrl+K` stay literal in the composer for Emacs editing.
+- Printable keys are literal while the composer is focused.
+- `KeyEventKind::Release` is ignored (Kitty `REPORT_EVENT_TYPES` sends releases).
+- Modified keys fall back to unmodified bindings only where documented
+  (`F2`/`F3` for `Alt+D`/`Alt+M`).
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Sidebar: View 1 Tree or View 2 Inbox
-    Sidebar --> Transcript: Enter / l (on <80 col: List -> Chat)
-    Transcript --> Sidebar: b / h / Esc (on <80 col: Chat -> List)
-    Transcript --> Composer: i / Tab / Paste
-    Sidebar --> Composer: i / Tab (Inbox conversation ask)
-    Composer --> Transcript: Esc (View 1, no unconfirmed chip)
-    Composer --> Sidebar: Esc (View 2 Inbox)
-    Sidebar --> Digest: d (Captain / crew row)
-    Transcript --> Digest: d (active Captain / crew)
-    Digest --> Sidebar: d / Esc (when returning to List)
-    Digest --> Transcript: d / Esc (when Chat active)
+    [*] --> Sidebar: View 1 tree or View 2 inbox
+    Sidebar --> Transcript: Enter / l
+    Transcript --> Sidebar: b / h / Esc
+    Transcript --> Composer: i / Tab / paste
+    Sidebar --> Composer: i / Tab (inbox conversation ask)
+    Composer --> Transcript: Esc (View 1, no pending chip)
+    Composer --> Sidebar: Esc (View 2 inbox)
+    Sidebar --> Digest: d
+    Transcript --> Digest: d
+    Digest --> Sidebar: d / Esc (list was active)
+    Digest --> Transcript: d / Esc (chat was active)
     Transcript --> Subagents: s
     Subagents --> Transcript: s / Esc / Enter
     Sidebar --> Modal: Ctrl+P / : / ?
     Transcript --> Modal: Ctrl+P / : / ? / Alt+M
     Composer --> Modal: Alt+M / F3
-    Modal --> Sidebar: Esc / Enter (restores prev_focus)
-    Modal --> Transcript: Esc / Enter (restores prev_focus)
-    Modal --> Composer: Esc / Enter (restores prev_focus)
+    Modal --> Sidebar: Esc / Enter (restores previous focus)
+    Modal --> Transcript: Esc / Enter (restores previous focus)
+    Modal --> Composer: Esc / Enter (restores previous focus)
 ```
 
-Key routing avoids every legacy terminal and Emacs editor collision:
+## SSE stream worker
 
-- Never binds `Ctrl+M` (indistinguishable from Enter `0x0D` on legacy terminals).
-- Never hijacks `Ctrl+D` or `Ctrl+K` in `Composer` focus (preserved for
-  `ratatui-textarea` Emacs bindings).
-- Printable keys (`1`, `2`, `d`, `s`, `r`, `j`, `k`, `q`, `b`, `o`, `Tab`) are
-  strictly literal inside `Composer` focus.
-- Ignores `KeyEventKind::Release` emitted under Kitty keyboard
-  `REPORT_EVENT_TYPES`.
+`stream_worker::run_thread_stream_loop` is shared by both UIs and enforces the
+**1+1 budget**:
 
-## 1+1 SSE budget, snapshot discipline & badge math
+- At most one stream for the focused thread, plus at most one for the selected
+  subagent while its drawer row is expanded. Everything else refreshes from
+  bounded snapshots.
+- Assistant bursts are coalesced into batches tagged with `thread_id`, so a
+  token flood becomes one redraw, and frames from an aborted stream are
+  discarded deterministically.
+- On `429`, the worker switches to `StreamHealth::PollingFallback`, honors
+  `Retry-After`, polls `get_thread` plus incremental `list_messages(after)`,
+  and resumes SSE after the backoff.
+- Switching threads aborts the previous thread and subagent tasks before
+  spawning the next stream; there is never a third stream.
 
-- **Zero N+1 snapshot refresh:** `loader::fetch_snapshot` executes exactly 2
-  HTTP calls (`GET /captains` + `GET /threads`), client-filtering captains by
-  `--project` when set and grouping threads via `Thread.captain.jam_id`.
-  `GET /captains/{id}/crew` and `GET /captains/{id}/digest` load lazily on
-  expand (`Space`/`→`) or digest inspect (`d`).
-- **Instant 0ms thread switch & strict 1+1 SSE budget:** Switching threads
-  immediately replaces `MissionState.chat` with a cached preview (`AttachState::from_thread_preview`),
-  aborts the prior `focused_thread_task` and `subagent_stream_task` handles, and
-  spawns at most 1 new thread SSE worker. Every SSE action carries `thread_id`
-  so stale frames from an aborted stream are dropped deterministically.
-- **429 polling fallback:** Shared `stream_worker::run_thread_stream_loop`
-  switches to `StreamHealth::PollingFallback`, honors `Retry-After`, polls
-  `get_thread` + incremental `list_messages(after)`, and resumes SSE after
-  backoff.
-- **No `crewNeedsYou` double-counting:** `tree::captain_badges` computes
-  authoritative crew attention directly from loaded crew once `crew_loaded` is
-  true, and otherwise combines `captain.crew_needs_you` with discovered crew via
-  `max` (never `+`). `CrewTree::all_visible_threads` deduplicates by `thread.id`
-  so Captain threads present in `GET /threads` are counted once across the Inbox
-  and root-only OSC 7501 summary.
+## Transcript reduction
 
-## Calm motion (`tachyonfx`), OSC 7501/7577 & Kitty Graphics U=1 safety
+`capy_api::stream::TranscriptReducer` is the single transcript authority, shared
+by the CLI and both TUIs. It is pure and synchronous:
 
-- **0ms instant** for tree/inbox navigation, view switching, scrolling, and
-  thread switches.
-- **`<= 8 fps` (`125ms` minimum tick)** breathing luminance sweep on the active
-  streaming rail (`▍`), settling to static `│` when the turn finishes.
-- **150ms ease-out** (`QuadOut` / `CubicOut`) dim-behind and entrance fade on
-  modals, the subagents drawer, and the Captain digest inspector.
-- **0 FPS at rest and on focus-out:** `Event::FocusLost` (`CSI ?1004`) pauses
-  both `MotionController` (`next_tick() == None`) and the 30s snapshot refresh
-  timer. `--reduced-motion` / `CAPY_REDUCED_MOTION=1` disables all motion.
-- **Kitty Graphics `U=1` + `tachyonfx` `excluded_rects` boundary:**
-  - `images::select_image_protocol` derives the active protocol (`Kitty`,
-    `Halfblocks`, or `Off`) from `TerminalCaps`, `OscPolicy`, and
-    viewport width (`>= 60` cols for Kitty; `--no-osc` always suppresses
-    Kitty escapes), reading cell dimensions via `TIOCGWINSZ` without querying
-    stdio or calling `ratatui_image::picker::Picker` constructors that shell
-    out to `tmux set -p allow-passthrough on`.
-  - `widgets::transcript` renders images via `SlicedProtocol` /
-    `SlicedImage` so partial vertical scrolling works cleanly, collects
-    every visible image `Rect` into `excluded_rects`, and passes
-    `&excluded_rects` into `MotionController::apply`, which builds a
-    `CellFilter::NoneOf` mask so `tachyonfx` effects (backdrop dim,
-    drawers, streaming rail) never overwrite Kitty `U=1` foreground/diacritic
-    cells.
-  - When an active modal (`CommandPalette`, `ModelPicker`, `Help`)
-    intersects an image `Rect`, the occluded image is hidden cleanly so
-    `Clear`/overlay rendering never corrupts Kitty placeholders or consumes a
-    first-frame `a=T,U=1` transmit sequence.
-- **OSC 7501 ownership:** `capy attach` uses `OwnershipMode::Attach` (root +
-  bounded child subagents capped at 32); `capy tui` uses
-  `OwnershipMode::Dashboard` (root-only aggregate summary, never publishing
-  child thread IDs). Both clear OSC 7501 and OSC 7577 on intentional exit.
-- **Post-render `Osc8Backend<B>`:** Ratatui `Buffer` cells hold only pure
-  printable text; validated `LinkSpan`s are stamped after `terminal.draw` inside
-  DEC Mode 2026 synchronized output (`\x1b[?2026h` / `\x1b[?2026l`).
+- `transcript` frames are deduplicated by message ID and replace partial
+  assistant previews.
+- `assistant` chunks append to a preview keyed by `callId`.
+- `tool_call` previews settle by `callId` when the committed transcript arrives.
+- The SSE `id:` line is recorded for resume; subagent status frames update the
+  drawer without touching the root transcript.
+- `AttachState::active_reducer()` exposes the focused thread's reducer; the
+  subagent drawer keeps its own.
+
+Because the reducer holds no I/O, its contract is tested with raw SSE frames in
+`crates/capy-api/tests/sse_parser_and_reducer.rs`.
+
+## Image pipeline
+
+```mermaid
+flowchart LR
+    attach["ThreadAttachment<br/>media_type + size"] --> pick{"select_image_protocol<br/>caps + OscPolicy + width"}
+    pick -->|Kitty and >= 60 cols| kitty["Kitty graphics<br/>U=1"]
+    pick -->|else| half["Half-blocks"]
+    pick -->|off / no-osc| off["Text placeholder"]
+    kitty --> cache["ImageCache<br/>bounded LRU"]
+    half --> cache
+    cache --> sliced["SlicedProtocol / SlicedImage<br/>partial vertical scroll"]
+    sliced --> rects["visible image Rects<br/>excluded_rects"]
+    rects --> motion["MotionController::apply<br/>CellFilter::NoneOf"]
+    rects --> modal{"modal intersects?"}
+    modal -->|yes| hide["hide the image"]
+    modal -->|no| draw["draw placeholder cells"]
+```
+
+- `select_image_protocol` is non-mutating and reads cell size via
+  `TIOCGWINSZ`; it never shells out to `tmux set -p allow-passthrough on`.
+- Image bytes are size-capped and cached in a bounded LRU, so scrolling does
+  not refetch.
+- `excluded_rects` keeps `tachyonfx` effects from overwriting Kitty `U=1`
+  placeholder cells.
+- An occluding modal hides the image instead of letting `Clear` corrupt it or
+  consume a first-frame transmit sequence.
+
+## Motion
+
+- `0 ms` for navigation, view switches, scrolling, and thread switches.
+- `<= 8 fps` (`STREAM_RAIL_INTERVAL = 125 ms`) breathing luminance on the
+  streaming rail (`▍`), settling to `│` when the turn ends.
+- `150 ms` ease-out dim/entrance for modals, drawers, and the digest inspector.
+- `0 fps` at rest and on focus-out: `MotionController::next_tick()` returns
+  `None`, and the runner sleeps until input or a stream frame arrives.
+- `--reduced-motion` / `CAPY_REDUCED_MOTION=1` disables every effect and freezes
+  the splash.
+
+## Hit-testing
+
+Widgets record what they drew into an `AttachHitMap` (and the Mission
+equivalent): view tabs, sidebar rows and expand glyphs, digest links, inbox rows
+and the reply box, transcript tool pills and code-block copy buttons, subagent
+rows, modal rows, and image rectangles. Mouse events are resolved against the
+hit map from the last frame, so a click always maps to what the user actually
+saw, even after a resize or scroll. Wheel events route to the pane under the
+cursor. Text selection is handled separately: `selection::RenderedViewport`
+captures the drawn `Buffer`, `extract_text` reads the selected cells, and
+`apply_selection_highlight` paints the selection without mutating state.
+
+## OSC ownership and hyperlinks
+
+- `capy attach` uses `OwnershipMode::Attach` (root plus bounded child subagent
+  records, capped at 32); `capy tui` uses `OwnershipMode::Dashboard` (root-only
+  aggregate, never publishing child thread IDs).
+- Both clear OSC 7501 and OSC 7577 on intentional exit.
+- `Osc8Backend<B>` stamps validated `LinkSpan`s after `terminal.draw`, inside
+  DEC 2026 synchronized output, so Ratatui buffer diffing stays exact and
+  escape sequences never live in `Cell::symbol`.
