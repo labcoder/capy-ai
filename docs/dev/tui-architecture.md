@@ -42,6 +42,8 @@ crates/capy-cli/src/tui/
     tree.rs          Captains + expandable indented Crew Tree + non-double-counted badge math
     digest.rs        Captain NOTES.md / DIGEST.md inspector (tui-markdown + scroll + OSC 8)
     inbox.rs         Needs-You Inbox queue, all ThreadAskKind gates, inline reply composer
+    overview.rs      View 3 Snapshot Project Overview (projects, open issues, usage balance)
+    map.rs           View 4 interactive Project -> Captain -> Crew topology flowchart & <80 col tree
     modal.rs         Mission Command Palette, Model Picker, and Help state machine
     actions.rs       synchronous key, paste, mouse, and view/pane navigation handlers
     state.rs         pure TEA MissionState (embeds Option<AttachState>) + reduce()

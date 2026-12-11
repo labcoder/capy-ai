@@ -6,7 +6,7 @@ SSE stream budget:
 
 - **`capy tui`** — full-screen Mission Control: Captains & expandable indented
   crew tree, live chat, Captain Digest inspector (`NOTES.md` / `DIGEST.md`),
-  unified Needs-You Inbox, and Snapshot Project Overview.
+  unified Needs-You Inbox, Snapshot Project Overview, and interactive Topology Map.
 - **`capy attach <THREAD_ID>`** — compact single-thread live pane designed to
   sit in a split next to your editor (or full-screen on Rex iOS).
 
@@ -28,7 +28,7 @@ capy tui [OPTIONS]
 | `--project <CODE|ID>` | Scope Captains, crew tree, and Inbox to one project |
 | `--captain <ID|NAME>` | Pre-select and expand a Captain by `jam_...` ID or unambiguous name |
 | `--thread <ID>` | Pre-select and open a specific thread in live Chat |
-| `--view <captains|inbox|overview>` | Start in View 1 (`captains`, default), View 2 (`inbox`), or View 3 (`overview`) |
+| `--view <captains|inbox|overview|map>` | Start in View 1 (`captains`, default), View 2 (`inbox`), View 3 (`overview`), or View 4 (`map`) |
 | `--reduced-motion` | Disable `tachyonfx` transitions and breathing rail (also honors `CAPY_REDUCED_MOTION=1`) |
 | `--no-mouse` | Release SGR mouse capture on startup for native text selection |
 | `--images <auto|kitty|halfblocks|dither|off>` | Inline image preview mode (also honors `CAPY_IMAGES`; `--no-osc` forces `halfblocks`/`off`) |
@@ -97,6 +97,24 @@ capy tui [OPTIONS]
   View 3 (or launching with `--view overview`) and on explicit `r` refresh —
   never on background polling timers.
 
+### View 4 — Interactive Topology Map (`4`)
+
+- **3-column Project → Captain → Crew flowchart (`>= 80` cols):** renders
+  rounded box cards with deterministic project hues, Captain `avatar.background`
+  hex tinting, live status dots, crew counts, non-double-counted `!K` attention
+  badges, credit/model pills, and smooth orthogonal Unicode edge connectors
+  (`───┬──▶`, `├──▶`, `└──▶`) highlighting the active path on a transparent canvas.
+- **Responsive narrow fallback (`< 80` cols):** collapses cleanly into a
+  vertical indented `Project → Captain → Crew` flow tree down to `40x14`.
+- **Keyboard & mouse:** navigate columns with `h`/`l` (or `←`/`→`), move
+  nodes with `j`/`k` (or `↑`/`↓` / mouse wheel per column), inspect a
+  Captain's Digest with `d`, click any card to focus it, or press `Enter`
+  (or click an already-selected Captain/Crew card) to jump straight into
+  View 1 live Chat.
+- **Live & lazy:** strictly backed by live snapshot data, lazily loading
+  projects (`GET /projects`) and focused Captain crew (`GET /captains/{id}/crew`)
+  without background polling storms.
+
 ### Terminal protocols in `capy tui`
 
 - **OSC 7501 (root-only):** emits a single root status summary across unique
@@ -123,7 +141,7 @@ subagent reporting (up to 32 records) and read-only OSC 7577 resume.
 
 Keys are routed strictly by active focus (`Sidebar`, `Transcript`, `Composer`,
 `Subagents`, `Digest`, or `Modal`). While the **Composer** is focused (in chat
-or Inbox inline reply), printable keys (`1`, `2`, `3`, `d`, `s`, `r`, `j`, `k`, `q`,
+or Inbox inline reply), printable keys (`1`, `2`, `3`, `4`, `d`, `s`, `r`, `j`, `k`, `q`,
 `b`, `o`, `Tab`) and Emacs editing chords (`Ctrl+D`, `Ctrl+K`, `Ctrl+A`,
 `Ctrl+E`) stay literal inside the editor.
 
@@ -131,7 +149,7 @@ or Inbox inline reply), printable keys (`1`, `2`, `3`, `d`, `s`, `r`, `j`, `k`, 
 
 | Key | Action |
 | --- | --- |
-| `1` / `2` / `3` | Switch between Captains & Chat (`1`), Needs-You Inbox (`2`), and Project Overview (`3`) (`capy tui`) |
+| `1` / `2` / `3` / `4` | Switch between Captains & Chat (`1`), Needs-You Inbox (`2`), Project Overview (`3`), and Topology Map (`4`) (`capy tui`) |
 | `j` / `k` / `↑` / `↓` | Move cursor in tree/inbox/subagents or scroll transcript/digest |
 | `Space` / `←` / `→` | Expand or collapse Captain crew subtree or Standalone group (`capy tui`) |
 | `Enter` | Open highlighted thread in live Chat (or focus selected subagent) |
@@ -187,7 +205,7 @@ When the chat composer is focused and its single-line input starts with `/`, a f
 | `/subagents` | Toggle Subagents drawer |
 | `/tools` | Toggle expanded tool-call details |
 | `/digest` | Toggle Captain Digest inspector (`capy tui`) |
-| `/captains`, `/inbox`, `/overview` | Switch Mission Control view (`capy tui`) |
+| `/captains`, `/inbox`, `/overview`, `/map` | Switch Mission Control view (`capy tui`) |
 | `/refresh` | Refresh thread / snapshot |
 | `/interrupt` | Interrupt active run |
 | `/open` | Open thread URL in browser |
@@ -199,7 +217,7 @@ When the chat composer is focused and its single-line input starts with `/`, a f
 
 Unless `--no-mouse` (or `Alt+X`) releases SGR mouse capture for native copy:
 
-- **`capy tui`:** click top view tabs (`[1]`, `[2]`, `[3]`) to switch views; click any sidebar Captain or crew thread row to open it immediately (click a Captain's `▸`/`▾` glyph or an already-selected Captain to toggle expand/collapse); click the lower-left Capy mascot (shown when vertical space allows) to open `https://capy.ai/threads`; click Inbox rows, inline reply box, Transcript, Composer, Subagents, or open Modal / Slash rows directly. On launch, only the single Captain with the most recent `last_activity_at` expands automatically (every other Captain and `Standalone Threads` start collapsed, and refreshes preserve manual toggles).
+- **`capy tui`:** click top view tabs (`[1]`, `[2]`, `[3]`, `[4]`) to switch views; click Project / Captain / Crew cards in `[4] Map` to focus or open live Chat; click any sidebar Captain or crew thread row to open it immediately (click a Captain's `▸`/`▾` glyph or an already-selected Captain to toggle expand/collapse); click the lower-left Capy mascot (shown when vertical space allows) to open `https://capy.ai/threads`; click Inbox rows, inline reply box, Transcript, Composer, Subagents, or open Modal / Slash rows directly. On launch, only the single Captain with the most recent `last_activity_at` expands automatically (every other Captain and `Standalone Threads` start collapsed, and refreshes preserve manual toggles).
 - **`capy attach` & `capy tui` transcript:** single-click `⧉ Copy` in any fenced code card header to copy the exact raw code block via OSC 52 + OS clipboard, click Markdown links to open them, click tool pills (`▸`/`▾`) to toggle details, or drag to copy text.
 - **Wheel scrolling:** routes to whichever pane your cursor hovers over (Sidebar tree, Digest inspector, Inbox list, Subagents drawer, open Modal/Slash popup, Overview, or Transcript).
 
