@@ -17,6 +17,28 @@ const RELEASE_FILES = [
   "package.json",
 ];
 
+export const HIGHLIGHTS_DIR = "docs/releases";
+
+export function highlightsPath(version) {
+  return `${HIGHLIGHTS_DIR}/v${parseVersion(version).version}.md`;
+}
+
+export function checkHighlights(repoRoot, version, { dryRun = false } = {}) {
+  const rel = highlightsPath(version);
+  if (fs.existsSync(path.join(repoRoot, rel))) {
+    return rel;
+  }
+  const message =
+    `missing release highlights file ${rel}: write 2-6 one-line bullets of the ` +
+    `user-visible headline changes for v${parseVersion(version).version} ` +
+    `(see ${HIGHLIGHTS_DIR}/README.md), then re-run`;
+  if (dryRun) {
+    console.warn(`[dry-run] warning: ${message}`);
+    return null;
+  }
+  throw new Error(message);
+}
+
 export function parseVersion(input) {
   if (typeof input !== "string") {
     throw new Error("version must be a string");
@@ -212,16 +234,26 @@ function main() {
   const tag = `v${next}`;
 
   if (!opts.dryRun && !opts.allowDirty) {
-    const status = run("git", ["status", "--porcelain"], {
+    const status = run("git", ["status", "--porcelain", "--untracked-files=all"], {
       cwd: repoRoot,
       capture: true,
     });
-    if (status.stdout.trim() !== "") {
+    // The highlights file is meant to be written just before cutting, so a new
+    // (untracked) docs/releases/vX.Y.Z.md does not count as a dirty tree.
+    const dirty = status.stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .filter((line) => !line.endsWith(` ${highlightsPath(next)}`));
+    if (dirty.length > 0) {
       throw new Error(
         "working tree is dirty; commit or stash changes first (or pass --allow-dirty)",
       );
     }
   }
+
+  const highlights = checkHighlights(repoRoot, next, { dryRun: opts.dryRun });
+  const files = highlights ? [...RELEASE_FILES, highlights] : RELEASE_FILES;
 
   const existingTag = runQuiet(
     "git",
@@ -238,10 +270,10 @@ function main() {
 
   if (opts.dryRun) {
     console.log(`[dry-run] ${current} -> ${next} (tag ${tag})`);
-    console.log(`[dry-run] files to update: ${RELEASE_FILES.join(", ")}`);
+    console.log(`[dry-run] files to update: ${files.join(", ")}`);
     console.log("[dry-run] commands:");
     console.log("  cargo update --workspace --offline (fallback: cargo update --workspace)");
-    console.log(`  git add ${RELEASE_FILES.join(" ")}`);
+    console.log(`  git add ${files.join(" ")}`);
     console.log(`  git commit -m "chore(release): ${tag}"`);
     console.log(`  git tag -a "${tag}" -m "capy ${tag}"`);
     if (opts.push) {
@@ -262,7 +294,7 @@ function main() {
     run("cargo", ["update", "--workspace"], { cwd: repoRoot });
   }
 
-  run("git", ["add", ...RELEASE_FILES], { cwd: repoRoot });
+  run("git", ["add", ...files], { cwd: repoRoot });
   run("git", ["commit", "-m", `chore(release): ${tag}`], { cwd: repoRoot });
   run("git", ["tag", "-a", tag, "-m", `capy ${tag}`], { cwd: repoRoot });
 

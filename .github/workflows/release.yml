@@ -142,7 +142,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "v$VERSION" >/dev/null 2>&1 || gh release create "v$VERSION" --title "capy v$VERSION" --generate-notes
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "release v$VERSION already exists"
+          elif [ -f "docs/releases/v$VERSION.md" ]; then
+            gh release create "v$VERSION" --title "capy v$VERSION" --notes-file "docs/releases/v$VERSION.md"
+          else
+            gh release create "v$VERSION" --title "capy v$VERSION" --generate-notes
+          fi
           gh release upload "v$VERSION" dist/* --clobber
 
   publish-crates:
