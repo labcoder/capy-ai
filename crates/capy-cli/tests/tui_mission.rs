@@ -316,7 +316,7 @@ fn crew_tree_expand_collapse_renders_branches_and_deduplicates_captains() {
         Some("REXC · Rex Capy".to_owned()),
         true,
     );
-    let _ = reduce(
+    let init_fx = reduce(
         &mut state,
         MissionAction::SnapshotLoaded {
             captains: vec![falcon],
@@ -330,19 +330,14 @@ fn crew_tree_expand_collapse_renders_branches_and_deduplicates_captains() {
     assert_eq!(state.summary().working, 2);
     assert_eq!(state.summary().idle, 1);
 
-    // Collapsed initially -> Space expands Falcon and emits lazy LoadCaptainCrew once.
+    // Initial load auto-expands the single most-recently-active Captain (Falcon) and
+    // lazily requests its crew once, while leaving Standalone Threads collapsed.
     assert!(matches!(
         state.tree.selected_row(),
-        Some(TreeRow::Captain {
-            expanded: false,
-            ..
-        })
+        Some(TreeRow::Captain { expanded: true, .. })
     ));
-    let expand_fx = reduce(
-        &mut state,
-        MissionAction::Key(key(KeyCode::Char(' '), KeyModifiers::NONE)),
-    );
-    assert!(expand_fx.contains(&MissionEffect::LoadCaptainCrew("jam_cap_falcon".to_owned())));
+    assert!(!state.tree.standalone_expanded);
+    assert!(init_fx.contains(&MissionEffect::LoadCaptainCrew("jam_cap_falcon".to_owned())));
 
     let _ = reduce(
         &mut state,
@@ -1816,9 +1811,10 @@ fn splash_dismisses_on_any_key_or_click_and_slash_theme_splash_work() {
     })
     .expect("draw digest requesting avatar");
     let (avatar_key, avatar_url) = regions
-        .avatar_image_request
-        .clone()
-        .expect("digest must lazily request Falcon avatar.image");
+        .avatar_image_requests
+        .first()
+        .cloned()
+        .expect("sidebar/digest must lazily request Falcon avatar.image");
     assert_eq!(avatar_url, "https://cdn.capy.ai/avatars/falcon.png");
 
     let mut avatar_img = image::RgbaImage::new(16, 16);
@@ -1837,7 +1833,8 @@ fn splash_dismisses_on_any_key_or_click_and_slash_theme_splash_work() {
         regions = view::render(f, &mut state, theme, &motion);
     })
     .expect("draw digest with dithered avatar");
-    assert_eq!(regions.excluded_rects.len(), 1);
+    // Both the 2x1 sidebar Captain thumbnail and the Digest avatar register excluded_rects.
+    assert_eq!(regions.excluded_rects.len(), 2);
 
     // Open Command Palette -> occludes avatar rect and excludes it.
     let _ = reduce(
@@ -2055,4 +2052,159 @@ tool detail line two",
     for span in &regions.links {
         assert!(!Rect::new(span.x, span.y, span.width, 1).intersects(modal_rect));
     }
+}
+
+#[test]
+fn initial_launch_expands_only_latest_activity_captain_and_refreshes_preserve_manual_toggles() {
+    let mut kumo = sample_captain("jam_cap_kumo", "Kumo", ThreadStatus::Idle, false, 0, 2);
+    kumo.last_activity_at = Some("2026-12-10T10:00:00Z".to_owned());
+
+    let mut falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        0,
+        3,
+    );
+    falcon.last_activity_at = Some("2026-12-11T02:20:00Z".to_owned());
+
+    let mut mega = sample_captain("jam_cap_mega", "Mega", ThreadStatus::Idle, false, 0, 1);
+    mega.last_activity_at = Some("2026-12-10T22:00:00Z".to_owned());
+
+    let solo = sample_thread(
+        "jam_solo_v42",
+        "Standalone note",
+        ThreadStatus::Idle,
+        None,
+        None,
+    );
+
+    let mut state = MissionState::new(MissionView::Captains, None, true);
+    let init_fx = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![kumo.clone(), falcon.clone(), mega.clone()],
+            threads: vec![solo.clone()],
+        },
+    );
+
+    // Only Falcon (latest last_activity_at) is auto-expanded; Kumo, Mega, and Standalone stay collapsed.
+    assert!(state.tree.initial_expansion_applied);
+    assert_eq!(state.tree.expanded_captains.len(), 1);
+    assert!(state.tree.expanded_captains.contains("jam_cap_falcon"));
+    assert!(!state.tree.expanded_captains.contains("jam_cap_kumo"));
+    assert!(!state.tree.expanded_captains.contains("jam_cap_mega"));
+    assert!(!state.tree.standalone_expanded);
+    assert!(init_fx.contains(&MissionEffect::LoadCaptainCrew("jam_cap_falcon".to_owned())));
+
+    // User manually collapses Falcon, expands Kumo, and expands Standalone Threads.
+    state.tree.collapse_captain("jam_cap_falcon");
+    let _ = state.tree.expand_captain("jam_cap_kumo");
+    state.tree.standalone_expanded = true;
+
+    // A later snapshot refresh (even with Mega now having the newest timestamp) MUST NOT
+    // override the user's manual expand/collapse choices.
+    let mut mega_newer = mega;
+    mega_newer.last_activity_at = Some("2026-12-11T05:00:00Z".to_owned());
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![kumo, falcon, mega_newer],
+            threads: vec![solo],
+        },
+    );
+    assert!(state.tree.expanded_captains.contains("jam_cap_kumo"));
+    assert!(!state.tree.expanded_captains.contains("jam_cap_falcon"));
+    assert!(!state.tree.expanded_captains.contains("jam_cap_mega"));
+    assert!(state.tree.standalone_expanded);
+
+    // Responsive sidebar widths across 100 / 140 / 180 col viewports.
+    let _ = render_text(&mut state, 100, 26);
+    assert_eq!(state.layout.sidebar_area.width, 28);
+    let _ = render_text(&mut state, 140, 26);
+    assert_eq!(state.layout.sidebar_area.width, 32);
+    let _ = render_text(&mut state, 180, 26);
+    assert_eq!(state.layout.sidebar_area.width, 36);
+}
+
+#[test]
+fn sidebar_lower_left_capy_mascot_shows_with_spare_rows_hides_when_short_and_opens_threads_url() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        0,
+        1,
+    );
+    let mut state = MissionState::new(MissionView::Captains, None, true);
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon],
+            threads: Vec::new(),
+        },
+    );
+
+    // Tall sidebar (26 rows) has well over 7 spare vertical rows -> mascot + capy.ai caption render.
+    let (tall_screen, tall_regions) = render_text(&mut state, 120, 26);
+    assert!(
+        tall_screen.contains("capy.ai"),
+        "expected lower-left Capy mascot caption when >= 7 spare rows:\n{tall_screen}"
+    );
+    let (mascot_rect, mascot_url) = state
+        .layout
+        .links
+        .iter()
+        .find(|(_, u)| u == "https://capy.ai/threads")
+        .cloned()
+        .expect("mascot hit link for https://capy.ai/threads");
+    assert_eq!(mascot_url, "https://capy.ai/threads");
+    assert!(
+        tall_regions
+            .links
+            .iter()
+            .any(|s| s.url == "https://capy.ai/threads"),
+        "expected OSC 8 LinkSpan for https://capy.ai/threads"
+    );
+
+    // Clicking the mascot emits MissionEffect::OpenUrl("https://capy.ai/threads").
+    let click_fx = reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: mascot_rect.x + 2,
+            row: mascot_rect.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(
+        click_fx.contains(&MissionEffect::OpenUrl(
+            "https://capy.ai/threads".to_owned()
+        )),
+        "clicking mascot must open https://capy.ai/threads, got {click_fx:?}"
+    );
+
+    // Short terminal (11 rows total -> < 7 spare rows below tree) hides mascot cleanly.
+    state.status_toast = None;
+    let (short_screen, short_regions) = render_text(&mut state, 120, 11);
+    assert!(
+        !short_screen.contains("capy.ai"),
+        "mascot must hide cleanly when fewer than 7 spare rows remain:\n{short_screen}"
+    );
+    assert!(
+        !state
+            .layout
+            .links
+            .iter()
+            .any(|(_, u)| u == "https://capy.ai/threads")
+            && !short_regions
+                .links
+                .iter()
+                .any(|s| s.url == "https://capy.ai/threads"),
+        "hidden mascot must not register clickable links"
+    );
 }

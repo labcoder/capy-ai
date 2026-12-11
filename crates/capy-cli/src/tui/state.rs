@@ -23,7 +23,7 @@ use ratatui_textarea::{CursorMove, TextArea};
 
 use crate::cmd::messages::is_ulid_cursor;
 use crate::config::{ThemePreset, UiDensity};
-use crate::term::sanitize::validate_http_url;
+use crate::term::sanitize::{sanitize_single_line, validate_http_url};
 use crate::tui::dither::SplashState;
 use crate::tui::images::{ImageCache, ImageConfig, ImageMode};
 use crate::tui::keymap::{Focus, KeyAction, map_key};
@@ -36,6 +36,7 @@ use crate::tui::selection::{RenderedViewport, TextSelection, format_copy_toast};
 use crate::tui::slash::{
     SlashCommand, SlashSubmit, filtered_slash_commands, is_slash_candidate, resolve_slash_submit,
 };
+use crate::tui::theme::captain_avatar_rgb;
 
 pub use crate::tui::modal::{ModalKind, PaletteCommand};
 pub use crate::tui::paste::{AttachChipStatus, PendingAttachChip, detect_local_file_path};
@@ -176,6 +177,7 @@ pub struct AttachHitMap {
     pub transcript_area: Rect,
     pub transcript_viewport: RenderedViewport,
     pub links: Vec<(Rect, String)>,
+    pub code_copy_buttons: Vec<(Rect, String)>,
     pub tool_pills: Vec<(Rect, String)>,
     pub composer_area: Rect,
     pub subagents_area: Rect,
@@ -415,6 +417,36 @@ impl AttachState {
             .any(|c| c.status == AttachChipStatus::Unconfirmed)
     }
 
+    /// Returns the assistant speaker name and optional Captain RGB accent for transcript turns.
+    ///
+    /// Uses the active Captain's name & avatar hex accent on Captain threads, falling back cleanly
+    /// to `("Capy", None)` on standalone non-Captain threads.
+    pub fn assistant_speaker(&self) -> (String, Option<(u8, u8, u8)>) {
+        if let Some((name, avatar)) = &self.captain_badge {
+            let clean = sanitize_single_line(name);
+            if !clean.is_empty() {
+                return (clean, captain_avatar_rgb(avatar.as_ref()));
+            }
+        }
+        if let Some(thread) = &self.thread {
+            if let Some(cap) = &thread.captain {
+                let clean = sanitize_single_line(&cap.name);
+                if !clean.is_empty() {
+                    return (clean, captain_avatar_rgb(cap.avatar.as_ref()));
+                }
+            }
+            if thread.crew_count.is_some()
+                && let Some(title) = thread.title.as_deref()
+            {
+                let clean = sanitize_single_line(title);
+                if !clean.is_empty() {
+                    return (clean, None);
+                }
+            }
+        }
+        ("Capy".to_owned(), None)
+    }
+
     /// Returns the effective model label shown in the header and composer.
     pub fn active_model_label(&self) -> Option<&str> {
         self.selected_model.as_deref().or_else(|| {
@@ -615,7 +647,9 @@ impl AttachState {
     }
 
     /// Handles left-button click/drag/release inside the transcript viewport
-    /// (links, per-tool pills, and drag-to-copy selection). Shared by `capy attach` and `capy tui`.
+    /// (links, code copy buttons, per-tool pills, and drag-to-copy selection).
+    /// Shared by `capy attach` and `capy tui`.
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn handle_transcript_mouse(
         &mut self,
         mouse: MouseEvent,
@@ -641,6 +675,25 @@ impl AttachState {
                         effects.push(AttachEffect::OpenUrl(valid.to_owned()));
                         self.status_toast = Some(format!("Opening {valid}"));
                     }
+                    self.dirty = true;
+                    return true;
+                }
+                if let Some((_, raw_code)) = self
+                    .layout
+                    .code_copy_buttons
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, col, row))
+                    .cloned()
+                {
+                    self.selection = None;
+                    let line_count = if raw_code.is_empty() {
+                        0
+                    } else {
+                        raw_code.split('\n').count()
+                    };
+                    let noun = if line_count == 1 { "line" } else { "lines" };
+                    self.status_toast = Some(format!("Copied code block ({line_count} {noun})"));
+                    effects.push(AttachEffect::CopyToClipboard(raw_code));
                     self.dirty = true;
                     return true;
                 }

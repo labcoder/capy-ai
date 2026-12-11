@@ -18,7 +18,7 @@ use crate::tui::mission::state::{
     MissionHitMap, MissionModal, MissionState, NarrowPane, filtered_mission_commands,
     sync_chat_focus,
 };
-use crate::tui::mission::tree::render_tree;
+use crate::tui::mission::tree::{TreeRenderCtx, render_tree};
 use crate::tui::motion::{MotionController, MotionRegions, dim_modal_backdrop};
 use crate::tui::osc_backend::filter_occluded_links;
 use crate::tui::slash;
@@ -39,7 +39,7 @@ pub struct MissionFrameRegions {
     pub links: Vec<LinkSpan>,
     pub excluded_rects: Vec<Rect>,
     pub image_requests: Vec<ImageLoadRequest>,
-    pub avatar_image_request: Option<(String, String)>,
+    pub avatar_image_requests: Vec<(String, String)>,
     pub chat_viewport_height: u16,
     pub chat_max_scroll: u16,
     pub digest_viewport_height: u16,
@@ -301,8 +301,13 @@ fn render_captains_view(
             regions.motion.drawer = Some(area);
             regions.links.extend(out.links);
             regions.excluded_rects.extend(out.excluded_rects);
-            if regions.avatar_image_request.is_none() {
-                regions.avatar_image_request = out.avatar_image_request;
+            if let Some(req) = out.avatar_image_request
+                && !regions
+                    .avatar_image_requests
+                    .iter()
+                    .any(|(k, _)| k == &req.0)
+            {
+                regions.avatar_image_requests.push(req);
             }
             regions.digest_max_scroll = out.max_scroll;
             regions.digest_viewport_height = out.viewport_height;
@@ -312,15 +317,36 @@ fn render_captains_view(
         match state.narrow_pane {
             NarrowPane::List => {
                 state.layout.sidebar_area = area;
-                state.layout.tree_rows = render_tree(
+                let modal_slice: &[Rect] = occluding_modal.as_slice();
+                let tree_out = render_tree(
                     frame,
                     area,
-                    &state.tree,
-                    state.active_thread_id.as_deref(),
-                    state.focus == MissionFocus::Sidebar,
-                    state.density,
-                    theme,
+                    &mut TreeRenderCtx {
+                        tree: &state.tree,
+                        active_thread_id: state.active_thread_id.as_deref(),
+                        focused: state.focus == MissionFocus::Sidebar,
+                        density: state.density,
+                        avatar_cache: &mut state.avatar_cache,
+                        image_mode: state.image_mode,
+                        image_config: state.image_config,
+                        viewport_cols,
+                        occluding_rects: modal_slice,
+                        theme,
+                    },
                 );
+                state.layout.tree_rows = tree_out.hit_rows;
+                state.layout.links.extend(tree_out.hit_links);
+                regions.links.extend(tree_out.links);
+                regions.excluded_rects.extend(tree_out.excluded_rects);
+                for req in tree_out.avatar_image_requests {
+                    if !regions
+                        .avatar_image_requests
+                        .iter()
+                        .any(|(k, _)| k == &req.0)
+                    {
+                        regions.avatar_image_requests.push(req);
+                    }
+                }
             }
             NarrowPane::Chat => {
                 render_chat_pane(
@@ -338,8 +364,8 @@ fn render_captains_view(
         return;
     }
 
-    // Wide (>= 80 cols): borderless left rail + single hairline + right chat pane.
-    let rail_w = (area.width * 28 / 100).clamp(26, 36);
+    // Wide (>= 80 cols): responsive left rail (28 / 32 / 36) + single hairline + right chat pane.
+    let rail_w = sidebar_width(area.width);
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
@@ -350,15 +376,36 @@ fn render_captains_view(
         .split(area);
 
     state.layout.sidebar_area = cols[0];
-    state.layout.tree_rows = render_tree(
+    let modal_slice: &[Rect] = occluding_modal.as_slice();
+    let tree_out = render_tree(
         frame,
         cols[0],
-        &state.tree,
-        state.active_thread_id.as_deref(),
-        state.focus == MissionFocus::Sidebar,
-        state.density,
-        theme,
+        &mut TreeRenderCtx {
+            tree: &state.tree,
+            active_thread_id: state.active_thread_id.as_deref(),
+            focused: state.focus == MissionFocus::Sidebar,
+            density: state.density,
+            avatar_cache: &mut state.avatar_cache,
+            image_mode: state.image_mode,
+            image_config: state.image_config,
+            viewport_cols,
+            occluding_rects: modal_slice,
+            theme,
+        },
     );
+    state.layout.tree_rows = tree_out.hit_rows;
+    state.layout.links.extend(tree_out.hit_links);
+    regions.links.extend(tree_out.links);
+    regions.excluded_rects.extend(tree_out.excluded_rects);
+    for req in tree_out.avatar_image_requests {
+        if !regions
+            .avatar_image_requests
+            .iter()
+            .any(|(k, _)| k == &req.0)
+        {
+            regions.avatar_image_requests.push(req);
+        }
+    }
     render_v_hairline(frame, cols[1], theme);
 
     let main_pane = cols[2];
@@ -409,8 +456,13 @@ fn render_captains_view(
         regions.motion.drawer = Some(digest_area);
         regions.links.extend(out.links);
         regions.excluded_rects.extend(out.excluded_rects);
-        if regions.avatar_image_request.is_none() {
-            regions.avatar_image_request = out.avatar_image_request;
+        if let Some(req) = out.avatar_image_request
+            && !regions
+                .avatar_image_requests
+                .iter()
+                .any(|(k, _)| k == &req.0)
+        {
+            regions.avatar_image_requests.push(req);
         }
         regions.digest_max_scroll = out.max_scroll;
         regions.digest_viewport_height = out.viewport_height;
@@ -563,6 +615,7 @@ fn render_chat_pane(
     chat.layout.transcript_area = tx_area;
     chat.layout.transcript_viewport = tx_out.viewport;
     chat.layout.links = tx_out.hit_links;
+    chat.layout.code_copy_buttons = tx_out.code_copy_buttons;
     chat.layout.tool_pills = tx_out.tool_pills;
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
@@ -586,6 +639,17 @@ fn render_chat_pane(
             slash::render_slash_popup(frame, sr, &slash_matches, chat.slash_selected, theme);
         chat.layout.slash_popup_area = sr;
         chat.layout.slash_rows = hit_rows;
+    }
+}
+
+/// Computes the responsive Captains & Crew sidebar width for wide (`>= 80` col) viewports.
+pub(crate) const fn sidebar_width(total_width: u16) -> u16 {
+    if total_width >= 160 {
+        36
+    } else if total_width >= 120 {
+        32
+    } else {
+        28
     }
 }
 

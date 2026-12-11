@@ -29,11 +29,12 @@ pub enum Language {
     Toml,
     Yaml,
     Sql,
+    Markdown,
     Plain,
 }
 
 impl Language {
-    /// Resolves a Markdown fence info string (e.g. `rs`, `tsx`, `bash`) into a language.
+    /// Resolves a Markdown fence info string (e.g. `rs`, `tsx`, `bash`, `md`) into a language.
     pub fn from_info(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "rs" | "rust" => Self::Rust,
@@ -48,6 +49,7 @@ impl Language {
             "toml" => Self::Toml,
             "yaml" | "yml" => Self::Yaml,
             "sql" => Self::Sql,
+            "md" | "markdown" | "mdx" => Self::Markdown,
             _ => Self::Plain,
         }
     }
@@ -74,7 +76,16 @@ pub enum TokenKind {
     Comment,
     Number,
     Macro,
+    Arg,
     Plain,
+}
+
+/// Rendered Capy-web two-zone code card lines plus optional `⧉ Copy` button coordinates.
+#[derive(Debug, Clone)]
+pub struct RenderedCodeCard {
+    pub lines: Vec<Line<'static>>,
+    /// Relative `(row_offset, col_offset, width)` of the clickable `⧉ Copy` control inside the card.
+    pub copy_button: Option<(usize, u16, u16)>,
 }
 
 /// Splits Markdown into alternating prose segments and fenced code blocks.
@@ -165,7 +176,7 @@ fn trim_up_to_3_spaces(line: &str) -> &str {
     &line[spaces..]
 }
 
-/// Renders a fenced code block as a bordered, tinted, syntax-highlighted card.
+/// Renders a fenced code block as a Capy-web two-zone rounded code card.
 pub fn render_code_card(
     lang_raw: &str,
     code: &str,
@@ -173,34 +184,96 @@ pub fn render_code_card(
     max_width: u16,
     theme: Theme,
 ) -> Vec<Line<'static>> {
-    let card_width = usize::from(max_width.max(10));
-    let inner_width = card_width.saturating_sub(4).max(4);
+    render_code_card_with_meta(lang_raw, code, closed, max_width, theme).lines
+}
+
+/// Renders a Capy-web two-zone rounded code card with header bar (`lang` + `⧉ Copy`),
+/// `├───┤` hairline divider, syntax-highlighted body, and exact copy-button hit coordinates.
+#[allow(clippy::too_many_lines)]
+pub fn render_code_card_with_meta(
+    lang_raw: &str,
+    code: &str,
+    closed: bool,
+    max_width: u16,
+    theme: Theme,
+) -> RenderedCodeCard {
+    const COPY_LABEL: &str = "⧉ Copy";
+    const COPY_COLS: usize = 6;
+
+    let card_width = usize::from(max_width.max(12));
+    let inner_box = card_width.saturating_sub(2);
+    let h_pad = if card_width >= 24 { 2 } else { 1 };
+    let inner_width = inner_box.saturating_sub(h_pad * 2).max(4);
     let border_style = theme.code_card_border();
+    let header_fill = theme.on_code_header_bg(Style::new());
     let bg_fill = theme.syn_plain();
     let lang = Language::from_info(lang_raw);
 
     let mut out = Vec::new();
 
-    // Header: ╭─ rust ──────────╮
-    let label = if lang_raw.trim().is_empty() {
+    // Row 0: Top rounded border ╭──────────────╮
+    out.push(Line::from(Span::styled(
+        format!("╭{}╮", "─".repeat(inner_box)),
+        border_style,
+    )));
+
+    // Row 1: Header bar │  sh           ⧉ Copy  │
+    let base_label = if lang_raw.trim().is_empty() {
         "code".to_owned()
     } else {
         lang_raw.trim().to_owned()
     };
-    let streaming_tag = if !closed && card_width >= label.chars().count() + 18 {
+    let show_copy = inner_width >= COPY_COLS + 3;
+    let label_cap = if show_copy {
+        inner_width.saturating_sub(COPY_COLS + 1).max(1)
+    } else {
+        inner_width
+    };
+    let streaming_tag = if !closed && base_label.chars().count() + 12 <= label_cap {
         " · streaming"
     } else {
         ""
     };
-    let badge_text = format!(" {label}{streaming_tag} ");
-    let badge_len = badge_text.chars().count();
-    let dash_fill = card_width.saturating_sub(badge_len + 3);
-    out.push(Line::from(vec![
-        Span::styled("╭─", border_style),
-        Span::styled(badge_text, theme.code_lang_badge()),
-        Span::styled(format!("{}╮", "─".repeat(dash_fill)), border_style),
-    ]));
+    let raw_header_label = format!("{base_label}{streaming_tag}");
+    let header_label = truncate_code_label(&raw_header_label, label_cap);
+    let label_cols = header_label.chars().count();
 
+    let pad_str = " ".repeat(h_pad);
+    let mut header_spans = vec![
+        Span::styled("│", border_style),
+        Span::styled(pad_str.clone(), header_fill),
+        Span::styled(header_label, theme.code_lang_badge()),
+    ];
+    let copy_button = if show_copy {
+        let gap = inner_width.saturating_sub(label_cols + COPY_COLS);
+        if gap > 0 {
+            header_spans.push(Span::styled(" ".repeat(gap), header_fill));
+        }
+        let copy_col = 1 + h_pad + label_cols + gap;
+        header_spans.push(Span::styled(COPY_LABEL, theme.code_copy_button()));
+        header_spans.push(Span::styled(pad_str.clone(), header_fill));
+        header_spans.push(Span::styled("│", border_style));
+        let col_u16 = u16::try_from(copy_col).unwrap_or(0);
+        let width_u16 = u16::try_from(COPY_COLS).unwrap_or(6);
+        Some((1usize, col_u16, width_u16))
+    } else {
+        let trail = inner_width.saturating_sub(label_cols);
+        if trail > 0 {
+            header_spans.push(Span::styled(" ".repeat(trail), header_fill));
+        }
+        header_spans.push(Span::styled(pad_str.clone(), header_fill));
+        header_spans.push(Span::styled("│", border_style));
+        None
+    };
+    out.push(Line::from(header_spans));
+
+    // Row 2: Header/body hairline divider ├──────────────┤
+    out.push(Line::from(Span::styled(
+        format!("├{}┤", "─".repeat(inner_box)),
+        border_style,
+    )));
+
+    // Code body rows
     let mut in_block_comment = false;
     let code_lines: Vec<&str> = if code.is_empty() {
         vec![""]
@@ -221,26 +294,40 @@ pub fn render_code_card(
             let used: usize = row_spans.iter().map(|s| s.content.chars().count()).sum();
             let pad = inner_width.saturating_sub(used);
 
-            let mut spans = Vec::with_capacity(row_spans.len() + 4);
+            let mut spans = Vec::with_capacity(row_spans.len() + 5);
             spans.push(Span::styled("│", border_style));
-            spans.push(Span::styled(" ", bg_fill));
+            spans.push(Span::styled(pad_str.clone(), bg_fill));
             spans.extend(row_spans);
             if pad > 0 {
                 spans.push(Span::styled(" ".repeat(pad), bg_fill));
             }
-            spans.push(Span::styled(" ", bg_fill));
+            spans.push(Span::styled(pad_str.clone(), bg_fill));
             spans.push(Span::styled("│", border_style));
             out.push(Line::from(spans));
         }
     }
 
-    // Footer: ╰─────────────────╯
-    let bottom_fill = card_width.saturating_sub(2);
+    // Footer: ╰──────────────╯
     out.push(Line::from(Span::styled(
-        format!("╰{}╯", "─".repeat(bottom_fill)),
+        format!("╰{}╯", "─".repeat(inner_box)),
         border_style,
     )));
 
+    RenderedCodeCard {
+        lines: out,
+        copy_button,
+    }
+}
+
+fn truncate_code_label(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_owned();
+    }
+    if max_chars <= 1 {
+        return s.chars().take(max_chars).collect();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
     out
 }
 
@@ -257,11 +344,15 @@ pub fn tokenize_line(
     if lang == Language::Plain {
         return vec![(line.to_owned(), TokenKind::Plain)];
     }
+    if lang == Language::Markdown {
+        return tokenize_markdown_line(line);
+    }
 
     let chars: Vec<char> = line.chars().collect();
     let n = chars.len();
     let mut i = 0usize;
     let mut tokens: Vec<(String, TokenKind)> = Vec::new();
+    let mut shell_cmd_pos = lang == Language::Shell;
 
     // TOML section headers: [table] or [[array]]
     if lang == Language::Toml {
@@ -420,10 +511,33 @@ pub fn tokenize_line(
             while i < n && !chars[i].is_whitespace() && chars[i] != '=' {
                 i += 1;
             }
+            shell_cmd_pos = false;
             push_token(
                 &mut tokens,
                 chars[start..i].iter().collect(),
                 TokenKind::Macro,
+            );
+            continue;
+        }
+        // Shell paths starting with ./, ../, ~/, or / (e.g. ./scripts/build.sh, ~/.capy).
+        if lang == Language::Shell
+            && (i == 0 || chars[i - 1].is_whitespace() || chars[i - 1] == '=')
+            && matches!(ch, '.' | '~' | '/')
+            && i + 1 < n
+            && !chars[i + 1].is_whitespace()
+        {
+            let start = i;
+            while i < n
+                && !chars[i].is_whitespace()
+                && !matches!(chars[i], ';' | '|' | '&' | ')' | '(' | '"' | '\'')
+            {
+                i += 1;
+            }
+            shell_cmd_pos = false;
+            push_token(
+                &mut tokens,
+                chars[start..i].iter().collect(),
+                TokenKind::Arg,
             );
             continue;
         }
@@ -476,9 +590,32 @@ pub fn tokenize_line(
             continue;
         }
 
-        // Identifiers, keywords, types, Rust macros (`foo!`), YAML/TOML keys.
+        // Identifiers, keywords, types, Rust macros (`foo!`), YAML/TOML keys, Shell cmds & paths.
         if is_ident_start(ch) {
             let start = i;
+            if lang == Language::Shell {
+                while i < n
+                    && (is_ident_cont(chars[i]) || matches!(chars[i], '-' | '/' | '.' | ':'))
+                {
+                    i += 1;
+                }
+                let word: String = chars[start..i].iter().collect();
+                let is_assign = i < n && chars[i] == '=';
+                let kind = if is_assign {
+                    TokenKind::Plain
+                } else if is_keyword(Language::Shell, &word)
+                    || (shell_cmd_pos && !word.contains('/'))
+                    || is_shell_command(&word)
+                {
+                    shell_cmd_pos = matches!(word.as_str(), "sudo" | "env" | "time" | "exec");
+                    TokenKind::Keyword
+                } else {
+                    shell_cmd_pos = false;
+                    TokenKind::Arg
+                };
+                push_token(&mut tokens, word, kind);
+                continue;
+            }
             while i < n && is_ident_cont(chars[i]) {
                 i += 1;
             }
@@ -499,6 +636,11 @@ pub fn tokenize_line(
         }
 
         // Punctuation / whitespace.
+        if lang == Language::Shell && matches!(ch, '|' | ';' | '&') {
+            shell_cmd_pos = true;
+        } else if lang == Language::Shell && !ch.is_whitespace() && ch != '=' {
+            shell_cmd_pos = false;
+        }
         push_token(&mut tokens, ch.to_string(), TokenKind::Plain);
         i += 1;
     }
@@ -807,8 +949,229 @@ fn is_keyword(lang: Language, word: &str) -> bool {
                     | "WITH"
             )
         }
-        Language::Plain => false,
+        Language::Markdown | Language::Plain => false,
     }
+}
+
+fn is_shell_command(word: &str) -> bool {
+    matches!(
+        word,
+        "git"
+            | "cargo"
+            | "rustc"
+            | "rustup"
+            | "capy"
+            | "ls"
+            | "cd"
+            | "cp"
+            | "mv"
+            | "rm"
+            | "mkdir"
+            | "touch"
+            | "cat"
+            | "echo"
+            | "printf"
+            | "curl"
+            | "wget"
+            | "gh"
+            | "npm"
+            | "npx"
+            | "pnpm"
+            | "yarn"
+            | "bun"
+            | "uv"
+            | "pip"
+            | "python"
+            | "python3"
+            | "node"
+            | "go"
+            | "docker"
+            | "kubectl"
+            | "make"
+            | "rg"
+            | "fd"
+            | "grep"
+            | "sed"
+            | "awk"
+            | "find"
+            | "chmod"
+            | "chown"
+            | "ssh"
+            | "scp"
+            | "tar"
+            | "brew"
+            | "apt"
+            | "sudo"
+            | "env"
+            | "which"
+            | "head"
+            | "tail"
+            | "wc"
+            | "sort"
+            | "uniq"
+            | "xargs"
+            | "jq"
+    )
+}
+
+/// Pure-Rust single-line Markdown tokenizer for ```markdown / ```md code cards.
+#[allow(clippy::too_many_lines)]
+fn tokenize_markdown_line(line: &str) -> Vec<(String, TokenKind)> {
+    let chars: Vec<char> = line.chars().collect();
+    let n = chars.len();
+    let mut tokens: Vec<(String, TokenKind)> = Vec::new();
+    let indent = chars.iter().take_while(|c| c.is_whitespace()).count();
+    if indent > 0 {
+        push_token(
+            &mut tokens,
+            chars[..indent].iter().collect(),
+            TokenKind::Plain,
+        );
+    }
+    if indent >= n {
+        return tokens;
+    }
+
+    let rest = &chars[indent..];
+    // ATX headings: # .. ###### followed by space or end-of-line
+    if rest[0] == '#' {
+        let hashes = rest.iter().take_while(|&&c| c == '#').count();
+        if hashes <= 6 && (hashes == rest.len() || rest[hashes].is_whitespace()) {
+            push_token(&mut tokens, rest.iter().collect(), TokenKind::Keyword);
+            return tokens;
+        }
+    }
+
+    // Blockquotes: > ...
+    if rest[0] == '>' {
+        push_token(&mut tokens, rest.iter().collect(), TokenKind::Comment);
+        return tokens;
+    }
+
+    // Horizontal rules: ---, ***, ___
+    if matches!(rest[0], '-' | '*' | '_') {
+        let marker = rest[0];
+        let count = rest.iter().filter(|&&c| c == marker).count();
+        if count >= 3 && rest.iter().all(|&c| c == marker || c.is_whitespace()) {
+            push_token(&mut tokens, rest.iter().collect(), TokenKind::Comment);
+            return tokens;
+        }
+    }
+
+    // Unordered list bullets (-, *, +) and ordered list markers (1., 2))
+    let mut inline_start = indent;
+    if matches!(rest[0], '-' | '*' | '+') && rest.get(1).is_some_and(|c| c.is_whitespace()) {
+        push_token(&mut tokens, rest[..2].iter().collect(), TokenKind::Macro);
+        inline_start = indent + 2;
+    } else if rest[0].is_ascii_digit() {
+        let digits = rest.iter().take_while(|c| c.is_ascii_digit()).count();
+        if digits < rest.len()
+            && matches!(rest[digits], '.' | ')')
+            && rest.get(digits + 1).is_some_and(|c| c.is_whitespace())
+        {
+            let marker_len = digits + 2;
+            push_token(
+                &mut tokens,
+                rest[..marker_len].iter().collect(),
+                TokenKind::Macro,
+            );
+            inline_start = indent + marker_len;
+        }
+    }
+
+    tokenize_markdown_inline(&chars, inline_start, &mut tokens);
+    tokens
+}
+
+fn tokenize_markdown_inline(chars: &[char], mut i: usize, tokens: &mut Vec<(String, TokenKind)>) {
+    let n = chars.len();
+    while i < n {
+        let ch = chars[i];
+
+        // Inline code: `...`
+        if ch == '`' {
+            let start = i;
+            i += 1;
+            while i < n && chars[i] != '`' {
+                i += 1;
+            }
+            if i < n {
+                i += 1;
+            }
+            push_token(tokens, chars[start..i].iter().collect(), TokenKind::Type);
+            continue;
+        }
+
+        // Bold: **...** or __...__
+        if (ch == '*' || ch == '_')
+            && i + 1 < n
+            && chars[i + 1] == ch
+            && let Some(close) = find_double_delim(chars, i + 2, ch)
+        {
+            let end = close + 2;
+            push_token(tokens, chars[i..end].iter().collect(), TokenKind::String);
+            i = end;
+            continue;
+        }
+
+        // Italic: *...* or _..._ (avoid mid-identifier underscores like foo_bar)
+        if (ch == '*' || (ch == '_' && (i == 0 || !is_ident_cont(chars[i - 1]))))
+            && i + 1 < n
+            && !chars[i + 1].is_whitespace()
+            && let Some(close) = find_single_delim(chars, i + 1, ch)
+        {
+            let end = close + 1;
+            push_token(tokens, chars[i..end].iter().collect(), TokenKind::String);
+            i = end;
+            continue;
+        }
+
+        // Markdown link: [label](url)
+        if ch == '['
+            && let Some(rb) = chars[i + 1..]
+                .iter()
+                .position(|&c| c == ']')
+                .map(|p| i + 1 + p)
+            && rb + 1 < n
+            && chars[rb + 1] == '('
+            && let Some(rp) = chars[rb + 2..]
+                .iter()
+                .position(|&c| c == ')')
+                .map(|p| rb + 2 + p)
+        {
+            push_token(tokens, chars[i..=rb].iter().collect(), TokenKind::Arg);
+            push_token(
+                tokens,
+                chars[rb + 1..=rp].iter().collect(),
+                TokenKind::Comment,
+            );
+            i = rp + 1;
+            continue;
+        }
+
+        push_token(tokens, ch.to_string(), TokenKind::Plain);
+        i += 1;
+    }
+}
+
+fn find_double_delim(chars: &[char], mut idx: usize, delim: char) -> Option<usize> {
+    while idx + 1 < chars.len() {
+        if chars[idx] == delim && chars[idx + 1] == delim {
+            return Some(idx);
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn find_single_delim(chars: &[char], mut idx: usize, delim: char) -> Option<usize> {
+    while idx < chars.len() {
+        if chars[idx] == delim && !chars[idx - 1].is_whitespace() {
+            return Some(idx);
+        }
+        idx += 1;
+    }
+    None
 }
 
 fn is_builtin_type(lang: Language, word: &str) -> bool {
@@ -946,6 +1309,7 @@ const fn token_style(lang: Language, kind: TokenKind, theme: Theme) -> Style {
         TokenKind::Comment => theme.syn_comment(),
         TokenKind::Number => theme.syn_number(),
         TokenKind::Macro => theme.syn_macro(),
+        TokenKind::Arg => theme.syn_arg(),
         TokenKind::Plain => theme.syn_plain(),
     }
 }
@@ -1093,24 +1457,126 @@ mod tests {
     }
 
     #[test]
-    fn renders_bordered_code_card_with_background_tint_and_no_color_fallback() {
+    fn renders_two_zone_capy_web_code_card_with_copy_button_and_no_color_fallback() {
         let tc = Theme::new(true, ColorSupport::TrueColor);
-        let lines = render_code_card("rust", "let x = 1;", true, 40, tc);
-        assert_eq!(lines.len(), 3);
-        assert!(lines[0].to_string().starts_with("╭─ rust "));
-        assert!(lines[2].to_string().starts_with("╰"));
-        let has_kw_color = lines[1]
+        let card = render_code_card_with_meta(
+            "sh",
+            "git pull\ncargo install --path crates/capy-cli --locked",
+            true,
+            56,
+            tc,
+        );
+        // Top border + header bar + divider + 2 code rows + bottom border = 6 rows.
+        assert_eq!(card.lines.len(), 6);
+        assert!(card.lines[0].to_string().starts_with("╭───"));
+        assert!(card.lines[0].to_string().ends_with('╮'));
+        let header = card.lines[1].to_string();
+        assert!(header.contains("sh"), "header missing lang: {header}");
+        assert!(
+            header.contains("⧉ Copy"),
+            "header missing Copy button: {header}"
+        );
+        assert!(card.lines[2].to_string().starts_with("├───"));
+        assert!(card.lines[2].to_string().ends_with('┤'));
+        assert!(card.lines[5].to_string().starts_with("╰───"));
+
+        let (copy_row, copy_col, copy_w) = card.copy_button.expect("copy button rect");
+        assert_eq!(copy_row, 1);
+        assert_eq!(copy_w, 6);
+        let header_chars: Vec<char> = header.chars().collect();
+        let slice: String = header_chars[usize::from(copy_col)..usize::from(copy_col + copy_w)]
+            .iter()
+            .collect();
+        assert_eq!(slice, "⧉ Copy");
+
+        let has_kw_color = card.lines[3]
             .spans
             .iter()
-            .any(|s| s.content == "let" && s.style.fg.is_some() && s.style.bg.is_some());
-        assert!(has_kw_color, "expected colored keyword on tinted card bg");
+            .any(|s| s.content == "git" && s.style.fg.is_some() && s.style.bg.is_some());
+        assert!(
+            has_kw_color,
+            "expected colored shell command on tinted card bg"
+        );
 
         let no_color = Theme::new(false, ColorSupport::TrueColor);
         let mono_lines = render_code_card("rust", "let x = 1;", true, 40, no_color);
-        let has_any_bg = mono_lines[1].spans.iter().any(|s| s.style.bg.is_some());
+        let has_any_bg = mono_lines
+            .iter()
+            .flat_map(|l| l.spans.iter())
+            .any(|s| s.style.bg.is_some());
         assert!(
             !has_any_bg,
             "no-color mode must never emit background fills"
+        );
+    }
+
+    #[test]
+    fn tokenizes_shell_commands_flags_paths_and_markdown_syntax() {
+        let mut bc = false;
+        let sh = tokenize_line(
+            Language::Shell,
+            "cargo install --path crates/capy-cli --locked",
+            &mut bc,
+        );
+        assert!(
+            sh.iter()
+                .any(|(t, k)| t == "cargo" && *k == TokenKind::Keyword)
+        );
+        assert!(
+            sh.iter()
+                .any(|(t, k)| t == "install" && *k == TokenKind::Arg)
+        );
+        assert!(
+            sh.iter()
+                .any(|(t, k)| t == "--path" && *k == TokenKind::Macro)
+        );
+        assert!(
+            sh.iter()
+                .any(|(t, k)| t == "crates/capy-cli" && *k == TokenKind::Arg)
+        );
+        assert!(
+            sh.iter()
+                .any(|(t, k)| t == "--locked" && *k == TokenKind::Macro)
+        );
+
+        assert_eq!(Language::from_info("md"), Language::Markdown);
+        assert_eq!(Language::from_info("markdown"), Language::Markdown);
+
+        let mut mbc = false;
+        let h = tokenize_line(Language::Markdown, "## Design Notes", &mut mbc);
+        assert_eq!(h, vec![("## Design Notes".to_owned(), TokenKind::Keyword)]);
+
+        let q = tokenize_line(Language::Markdown, "> Calm craft wins", &mut mbc);
+        assert_eq!(
+            q,
+            vec![("> Calm craft wins".to_owned(), TokenKind::Comment)]
+        );
+
+        let li = tokenize_line(
+            Language::Markdown,
+            "- **Bold** *italic* `code` [Capy](https://capy.ai)",
+            &mut mbc,
+        );
+        assert!(li.iter().any(|(t, k)| t == "- " && *k == TokenKind::Macro));
+        assert!(
+            li.iter()
+                .any(|(t, k)| t == "**Bold**" && *k == TokenKind::String)
+        );
+        assert!(
+            li.iter()
+                .any(|(t, k)| t == "*italic*" && *k == TokenKind::String)
+        );
+        assert!(
+            li.iter()
+                .any(|(t, k)| t == "`code`" && *k == TokenKind::Type)
+        );
+        assert!(
+            li.iter()
+                .any(|(t, k)| t == "[Capy]" && *k == TokenKind::Arg)
+        );
+        assert!(
+            li.iter()
+                .any(|(t, k)| t == "(https://capy.ai)" && *k == TokenKind::Comment)
         );
     }
 }

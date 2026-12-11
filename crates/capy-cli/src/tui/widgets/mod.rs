@@ -161,6 +161,7 @@ pub fn render(
     state.layout.transcript_area = transcript_area;
     state.layout.transcript_viewport = tx_out.viewport;
     state.layout.links = tx_out.hit_links;
+    state.layout.code_copy_buttons = tx_out.code_copy_buttons;
     state.layout.tool_pills = tx_out.tool_pills;
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);

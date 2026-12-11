@@ -4,7 +4,7 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Style;
 use ratatui_textarea::TextArea;
 
-use crate::term::sanitize::sanitize_single_line;
+use crate::term::sanitize::{sanitize_single_line, validate_http_url};
 use crate::tui::keymap::KeyAction;
 use crate::tui::mission::MissionView;
 use crate::tui::mission::digest::DigestLoadStatus;
@@ -157,6 +157,21 @@ pub(crate) fn apply_mouse(
                             rect_contains(hit.glyph_rect, col, row),
                             effects,
                         );
+                        return;
+                    }
+
+                    if let Some((_, url)) = state
+                        .layout
+                        .links
+                        .iter()
+                        .find(|(r, _)| rect_contains(*r, col, row))
+                        .cloned()
+                    {
+                        if let Ok(valid) = validate_http_url(&url) {
+                            effects.push(MissionEffect::OpenUrl(valid.to_owned()));
+                            state.status_toast = Some(format!("Opening {valid}"));
+                            state.dirty = true;
+                        }
                         return;
                     }
 

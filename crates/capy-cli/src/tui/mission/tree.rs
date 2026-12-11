@@ -4,16 +4,40 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use capy_api::models::{Captain, CaptainAvatar, Thread, ThreadStatus};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::Modifier;
+use ratatui::layout::{Constraint, Direction, Layout, Rect, Size};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use crate::config::UiDensity;
+use crate::term::osc8::LinkSpan;
 use crate::term::sanitize::sanitize_single_line;
+use crate::tui::dither;
+use crate::tui::images::{
+    ImageCache, ImageConfig, ImageMode, ImageProtocol, ImageStatus, render_sliced_image,
+    select_image_protocol,
+};
 use crate::tui::state::short_id;
 use crate::tui::theme::{Theme, captain_avatar_badge, captain_avatar_rgb};
 use crate::tui::widgets::header::truncate_chars;
+
+/// Canonical Capy threads web URL opened when clicking the lower-left sidebar Capy mascot.
+pub const CAPY_THREADS_URL: &str = "https://capy.ai/threads";
+
+/// Minimum spare vertical rows below the tree required before showing the lower-left Capy mascot.
+pub const CAPY_MASCOT_MIN_SPARE_ROWS: usize = 7;
+
+const CAPY_MASCOT_WIDTH: u16 = 14;
+const CAPY_MASCOT_HEIGHT: u16 = 6; // 5 Braille rows + 1 capy.ai micro-caption row
+
+/// Compact 14x5 Braille Capybara head mascot derived from the official Capy logo.
+const CAPY_MASCOT_BRAILLE: [&str; 5] = [
+    "⠀⠀⠀⠀⣀⡤⢚⣩⡙⠦⠤⠤⣄⡀",
+    "⠀⡠⢞⣩⣴⣶⣿⣿⣿⣿⣾⡗⠀⣿",
+    "⡾⢡⣏⡛⠿⠟⣿⣴⣶⣾⣿⡟⠀⣿",
+    "⠻⣌⠿⣇⣾⣿⣿⣿⡿⠟⠋⢀⡴⠃",
+    "⠀⠈⠓⠦⢭⣍⣉⣠⠤⠴⠚⠉⠀⠀",
+];
 
 /// Attention and crew counts for one Captain row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -143,20 +167,46 @@ pub struct CrewTree {
     pub expanded_captains: BTreeSet<String>,
     pub standalone: Vec<Thread>,
     pub standalone_expanded: bool,
+    pub initial_expansion_applied: bool,
     pub cursor: usize,
 }
 
 impl CrewTree {
-    /// Creates an empty tree with Standalone Threads expanded by default.
+    /// Creates an empty tree with all groups collapsed until initial snapshot expansion runs.
     pub fn new() -> Self {
         Self {
-            standalone_expanded: true,
+            standalone_expanded: false,
+            initial_expansion_applied: false,
             ..Self::default()
         }
     }
 
+    /// Returns the ID of the Captain with the most recent `last_activity_at` (or `updated_at`).
+    pub fn latest_activity_captain_id(&self) -> Option<String> {
+        let mut best: Option<(&str, &str)> = None;
+        for cap in &self.captains {
+            let activity = cap
+                .last_activity_at
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(cap.updated_at.as_str());
+            if best.is_none_or(|(_, best_ts)| activity > best_ts) {
+                best = Some((cap.id.as_str(), activity));
+            }
+        }
+        best.map(|(id, _)| id.to_owned())
+    }
+
     /// Replaces snapshot captains and merges snapshot threads by `thread.captain.jam_id`.
-    pub fn apply_snapshot(&mut self, captains: Vec<Captain>, threads: Vec<Thread>) {
+    ///
+    /// On the very first snapshot containing Captains, expands ONLY the single Captain with
+    /// the most recent `last_activity_at` (leaving every other Captain and `Standalone Threads`
+    /// collapsed) and returns its ID. Subsequent refreshes preserve manual user toggles.
+    pub fn apply_snapshot(
+        &mut self,
+        captains: Vec<Captain>,
+        threads: Vec<Thread>,
+    ) -> Option<String> {
         let captain_ids: BTreeSet<String> = captains.iter().map(|c| c.id.clone()).collect();
         let mut discovered_crew: BTreeMap<String, Vec<Thread>> = BTreeMap::new();
         let mut standalone = Vec::new();
@@ -213,7 +263,20 @@ impl CrewTree {
         self.expanded_captains.retain(|id| captain_ids.contains(id));
         self.crew_loaded.retain(|id| captain_ids.contains(id));
         self.crew_loading.retain(|id| captain_ids.contains(id));
+
+        let mut auto_expanded = None;
+        if !self.initial_expansion_applied && !self.captains.is_empty() {
+            self.initial_expansion_applied = true;
+            self.standalone_expanded = false;
+            self.expanded_captains.clear();
+            if let Some(latest_id) = self.latest_activity_captain_id() {
+                self.expanded_captains.insert(latest_id.clone());
+                auto_expanded = Some(latest_id);
+            }
+        }
+
         self.clamp_cursor();
+        auto_expanded
     }
 
     /// Records the authoritative crew list fetched from `GET /captains/{id}/crew`.
@@ -471,20 +534,52 @@ pub fn captain_as_thread(cap: &Captain) -> Thread {
     }
 }
 
-/// Renders the borderless Captains & indented Crew Tree rail into `area`.
+/// Inputs required to render the Captains & Crew sidebar with mini avatar thumbnails
+/// and the optional lower-left Capy mascot.
+pub struct TreeRenderCtx<'a> {
+    pub tree: &'a CrewTree,
+    pub active_thread_id: Option<&'a str>,
+    pub focused: bool,
+    pub density: UiDensity,
+    pub avatar_cache: &'a mut ImageCache,
+    pub image_mode: ImageMode,
+    pub image_config: ImageConfig,
+    pub viewport_cols: u16,
+    pub occluding_rects: &'a [Rect],
+    pub theme: Theme,
+}
+
+/// Output metadata emitted by [`render_tree`].
+#[derive(Debug, Default)]
+pub struct TreeRenderOutput {
+    pub hit_rows: Vec<TreeHitRow>,
+    pub excluded_rects: Vec<Rect>,
+    pub avatar_image_requests: Vec<(String, String)>,
+    pub links: Vec<LinkSpan>,
+    pub hit_links: Vec<(Rect, String)>,
+}
+
+/// Renders the borderless Captains & indented Crew Tree rail into `area`, including
+/// 2x1 Captain avatar thumbnails (when decoded) and the lower-left Capy mascot when
+/// at least 7 spare vertical rows remain.
+struct ThumbSlot {
+    key: String,
+    url: String,
+    tint: Option<(u8, u8, u8)>,
+}
+
+#[allow(clippy::too_many_lines)]
 pub fn render_tree(
     frame: &mut Frame<'_>,
     area: Rect,
-    tree: &CrewTree,
-    active_thread_id: Option<&str>,
-    focused: bool,
-    density: UiDensity,
-    theme: Theme,
-) -> Vec<TreeHitRow> {
+    ctx: &mut TreeRenderCtx<'_>,
+) -> TreeRenderOutput {
+    let mut out = TreeRenderOutput::default();
     if area.width < 4 || area.height < 2 {
-        return Vec::new();
+        return out;
     }
 
+    let theme = ctx.theme;
     let pad_x = u16::from(area.width >= 16);
     let padded = Rect::new(
         area.x.saturating_add(pad_x),
@@ -492,20 +587,20 @@ pub fn render_tree(
         area.width.saturating_sub(pad_x.saturating_mul(2)),
         area.height,
     );
-    let header_gap = u16::from(density == UiDensity::Comfortable && padded.height >= 8);
+    let header_gap = u16::from(ctx.density == UiDensity::Comfortable && padded.height >= 8);
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1 + header_gap), Constraint::Min(1)])
         .split(padded);
 
-    let title_style = if focused {
+    let title_style = if ctx.focused {
         theme.accent_style().add_modifier(Modifier::BOLD)
     } else {
         theme.subtle_text().add_modifier(Modifier::BOLD)
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            format!("Captains & Crew ({})", tree.captains.len()),
+            format!("Captains & Crew ({})", ctx.tree.captains.len()),
             title_style,
         ))),
         Rect::new(chunks[0].x, chunks[0].y, chunks[0].width, 1),
@@ -513,10 +608,10 @@ pub fn render_tree(
 
     let inner = chunks[1];
     if inner.width == 0 || inner.height == 0 {
-        return Vec::new();
+        return out;
     }
 
-    let rows = tree.rows();
+    let rows = ctx.tree.rows();
     if rows.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -525,13 +620,22 @@ pub fn render_tree(
             ))),
             inner,
         );
-        return Vec::new();
+        render_sidebar_mascot(frame, inner, 1, theme, &mut out);
+        return out;
     }
 
+    let protocol = select_image_protocol(
+        ctx.image_mode,
+        ctx.image_config.caps,
+        ctx.image_config.osc_policy,
+        ctx.viewport_cols,
+    );
+
     let max_cols = usize::from(inner.width);
-    let group_gaps = density == UiDensity::Comfortable && inner.height >= 8;
+    let group_gaps = ctx.density == UiDensity::Comfortable && inner.height >= 8;
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows.len() + 4);
     let mut line_to_row: Vec<Option<usize>> = Vec::with_capacity(rows.len() + 4);
+    let mut line_thumb: Vec<Option<ThumbSlot>> = Vec::with_capacity(rows.len() + 4);
     let mut cursor_line_idx = 0usize;
 
     for (idx, row) in rows.iter().enumerate() {
@@ -544,14 +648,43 @@ pub fn render_tree(
         {
             lines.push(Line::default());
             line_to_row.push(None);
+            line_thumb.push(None);
         }
-        if idx == tree.cursor {
+        if idx == ctx.tree.cursor {
             cursor_line_idx = lines.len();
         }
-        let selected = idx == tree.cursor;
-        let active = row.thread_id().is_some() && row.thread_id() == active_thread_id;
-        let line = format_tree_row(row, active, max_cols, theme);
-        lines.push(if selected && focused {
+        let selected = idx == ctx.tree.cursor;
+        let active = row.thread_id().is_some() && row.thread_id() == ctx.active_thread_id;
+
+        let thumb_info = if protocol != ImageProtocol::Off
+            && inner.width >= 10
+            && let TreeRow::Captain {
+                captain_id, avatar, ..
+            } = row
+            && let Some(url) = avatar
+                .as_ref()
+                .and_then(|av| av.image.as_deref())
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+        {
+            Some(ThumbSlot {
+                key: format!("avatar:{captain_id}:{url}"),
+                url: url.to_owned(),
+                tint: captain_avatar_rgb(avatar.as_ref()),
+            })
+        } else {
+            None
+        };
+
+        let thumb_ready = thumb_info.as_ref().is_some_and(|slot| {
+            matches!(
+                ctx.avatar_cache.status(&slot.key),
+                ImageStatus::Ready { .. }
+            )
+        });
+
+        let line = format_tree_row(row, active, thumb_ready, max_cols, theme);
+        lines.push(if selected && ctx.focused {
             line.style(theme.selected_row())
         } else if selected {
             line.style(theme.text().add_modifier(Modifier::BOLD))
@@ -559,6 +692,7 @@ pub fn render_tree(
             line
         });
         line_to_row.push(Some(idx));
+        line_thumb.push(thumb_info);
     }
 
     let visible_height = usize::from(inner.height);
@@ -568,29 +702,132 @@ pub fn render_tree(
         0
     };
     let start = scroll_top.min(lines.len());
-    let slice = &lines[start..];
-    let hit_rows = line_to_row[start..]
-        .iter()
-        .take(visible_height)
-        .enumerate()
-        .filter_map(|(vis_idx, maybe_row_idx)| {
-            let row_idx = (*maybe_row_idx)?;
-            let row_y = inner.y.saturating_add(u16::try_from(vis_idx).unwrap_or(0));
+    let end = (start + visible_height).min(lines.len());
+    let slice = &lines[start..end];
+    frame.render_widget(Paragraph::new(slice.to_vec()), inner);
+
+    for (vis_idx, line_idx) in (start..end).enumerate() {
+        let row_y = inner.y.saturating_add(u16::try_from(vis_idx).unwrap_or(0));
+        if let Some(row_idx) = line_to_row[line_idx] {
             let row_rect = Rect::new(inner.x, row_y, inner.width, 1);
             let glyph_rect = Rect::new(inner.x, row_y, inner.width.min(3), 1);
-            Some(TreeHitRow {
+            out.hit_rows.push(TreeHitRow {
                 rect: row_rect,
                 glyph_rect,
                 row_idx,
-            })
-        })
+            });
+        }
+        if let Some(ref slot) = line_thumb[line_idx] {
+            match ctx.avatar_cache.status(&slot.key) {
+                ImageStatus::Idle => {
+                    if !out
+                        .avatar_image_requests
+                        .iter()
+                        .any(|(k, _)| k == &slot.key)
+                    {
+                        out.avatar_image_requests
+                            .push((slot.key.clone(), slot.url.clone()));
+                    }
+                }
+                ImageStatus::Ready { .. } => {
+                    let thumb_x = inner.x.saturating_add(3);
+                    let thumb_rect = Rect::new(thumb_x, row_y, 2, 1);
+                    if thumb_x.saturating_add(2) <= inner.x.saturating_add(inner.width)
+                        && !ctx.occluding_rects.iter().any(|r| r.intersects(thumb_rect))
+                    {
+                        if protocol == ImageProtocol::Dither {
+                            if let Some(decoded) = ctx.avatar_cache.get_decoded(&slot.key) {
+                                dither::render_bayer_braille_image(
+                                    frame,
+                                    thumb_rect,
+                                    &decoded,
+                                    theme.with_captain_tint(slot.tint),
+                                );
+                                out.excluded_rects.push(thumb_rect);
+                            }
+                        } else if let Some(sliced) = ctx.avatar_cache.get_or_encode_sliced(
+                            &slot.key,
+                            protocol,
+                            Size::new(2, 1),
+                            ctx.image_config.font_size,
+                            ctx.image_config.caps.is_tmux,
+                        ) {
+                            render_sliced_image(frame, thumb_rect, sliced, 0, 0);
+                            out.excluded_rects.push(thumb_rect);
+                        }
+                    }
+                }
+                ImageStatus::Loading | ImageStatus::Failed(_) | ImageStatus::TooLarge => {}
+            }
+        }
+    }
+
+    let used_rows = end.saturating_sub(start);
+    render_sidebar_mascot(frame, inner, used_rows, theme, &mut out);
+    out
+}
+
+/// Renders the compact lower-left Braille Capy head mascot + `capy.ai` micro-caption
+/// ONLY when at least [`CAPY_MASCOT_MIN_SPARE_ROWS`] (7) empty vertical rows remain below the tree.
+fn render_sidebar_mascot(
+    frame: &mut Frame<'_>,
+    inner: Rect,
+    used_rows: usize,
+    theme: Theme,
+    out: &mut TreeRenderOutput,
+) {
+    let visible_height = usize::from(inner.height);
+    let spare_rows = visible_height.saturating_sub(used_rows);
+    if spare_rows < CAPY_MASCOT_MIN_SPARE_ROWS || inner.width < CAPY_MASCOT_WIDTH {
+        return;
+    }
+
+    let mascot_y = inner
+        .y
+        .saturating_add(inner.height.saturating_sub(CAPY_MASCOT_HEIGHT));
+    let mascot_x = inner
+        .x
+        .saturating_add(inner.width.saturating_sub(CAPY_MASCOT_WIDTH) / 2);
+    let mascot_rect = Rect::new(mascot_x, mascot_y, CAPY_MASCOT_WIDTH, CAPY_MASCOT_HEIGHT);
+
+    let mascot_style = theme.dim();
+    let caption = "capy.ai";
+    let cap_pad = usize::from(CAPY_MASCOT_WIDTH).saturating_sub(caption.len()) / 2;
+    let caption_line = Line::from(vec![
+        Span::raw(" ".repeat(cap_pad)),
+        Span::styled(caption, theme.subtle_text()),
+    ]);
+
+    let mut mascot_lines: Vec<Line<'static>> = CAPY_MASCOT_BRAILLE
+        .iter()
+        .map(|row| Line::from(Span::styled(*row, mascot_style)))
         .collect();
-    frame.render_widget(Paragraph::new(slice.to_vec()), inner);
-    hit_rows
+    mascot_lines.push(caption_line);
+
+    frame.render_widget(Paragraph::new(mascot_lines), mascot_rect);
+
+    out.hit_links
+        .push((mascot_rect, CAPY_THREADS_URL.to_owned()));
+    for dy in 0..CAPY_MASCOT_HEIGHT {
+        if let Ok(span) = LinkSpan::new(
+            mascot_x,
+            mascot_y.saturating_add(dy),
+            CAPY_MASCOT_WIDTH,
+            CAPY_THREADS_URL,
+        ) {
+            out.links.push(span.with_id("sidebar-capy-mascot"));
+        }
+    }
 }
 
 #[allow(clippy::too_many_lines)]
-fn format_tree_row(row: &TreeRow, active: bool, max_cols: usize, theme: Theme) -> Line<'static> {
+fn format_tree_row(
+    row: &TreeRow,
+    active: bool,
+    has_thumb: bool,
+    max_cols: usize,
+    theme: Theme,
+) -> Line<'static> {
     let active_mark = if active { "▶" } else { " " };
     match row {
         TreeRow::Captain {
@@ -609,7 +846,11 @@ fn format_tree_row(row: &TreeRow, active: bool, max_cols: usize, theme: Theme) -
                 "▸"
             };
             let cap_theme = theme.with_captain_tint(captain_avatar_rgb(avatar.as_ref()));
-            let (badge_glyph, badge_style) = captain_avatar_badge(name, avatar.as_ref(), cap_theme);
+            let (badge_glyph, badge_style) = if has_thumb {
+                ("  ".to_owned(), Style::default())
+            } else {
+                captain_avatar_badge(name, avatar.as_ref(), cap_theme)
+            };
             let (dot, dot_style) = cap_theme.thread_status_dot(status, badges.self_needs_you);
             let crew_suffix = if badges.crew_count > 0 {
                 format!(" ({})", badges.crew_count)
