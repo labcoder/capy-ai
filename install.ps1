@@ -84,12 +84,34 @@ try {
         throw "SHA256SUMS.txt does not contain a valid SHA-256 entry for $Archive."
     }
 
-    $ActualHash = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {
+        $ActualHash = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    } else {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $stream = [System.IO.File]::OpenRead($ArchivePath)
+            try {
+                $ActualHash = ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant()
+            } finally {
+                $stream.Dispose()
+            }
+        } finally {
+            $sha.Dispose()
+        }
+    }
     if ($ActualHash -ne $ExpectedHash) {
         throw "SHA-256 checksum mismatch for $Archive (expected $ExpectedHash, got $ActualHash). Aborting install."
     }
 
-    Expand-Archive -Path $ArchivePath -DestinationPath $ExtractDir -Force
+    if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
+        Expand-Archive -Path $ArchivePath -DestinationPath $ExtractDir -Force
+    } else {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        if (Test-Path -Path $ExtractDir) {
+            Remove-Item -Path $ExtractDir -Recurse -Force
+        }
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($ArchivePath, $ExtractDir)
+    }
     $SrcExe = Join-Path $ExtractDir "capy-$Target\capy.exe"
     if (-not (Test-Path -Path $SrcExe -PathType Leaf)) {
         throw "Archive $Archive did not contain expected binary capy-$Target\capy.exe."
