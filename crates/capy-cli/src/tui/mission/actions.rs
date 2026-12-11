@@ -10,6 +10,7 @@ use crate::tui::mission::MissionView;
 use crate::tui::mission::digest::DigestLoadStatus;
 use crate::tui::mission::inbox::InboxItem;
 use crate::tui::mission::keymap::{MissionFocus, MissionKeyAction};
+use crate::tui::mission::map::{MapColumn, MapNodeKind};
 use crate::tui::mission::modal::{
     MissionModal, confirm_modal, handle_modal_input, move_modal_selection,
 };
@@ -126,6 +127,14 @@ pub(crate) fn apply_mouse(
                 apply_key_action(
                     state,
                     MissionKeyAction::SwitchView(MissionView::Overview),
+                    effects,
+                );
+                return;
+            }
+            if rect_contains(state.layout.tab_map, col, row) {
+                apply_key_action(
+                    state,
+                    MissionKeyAction::SwitchView(MissionView::Map),
                     effects,
                 );
                 return;
@@ -273,6 +282,27 @@ pub(crate) fn apply_mouse(
                 }
                 MissionView::Overview => {
                     if rect_contains(state.layout.overview_area, col, row) {
+                        state.focus = MissionFocus::Sidebar;
+                        state.dirty = true;
+                    }
+                }
+                MissionView::Map => {
+                    if state.digest.open && rect_contains(state.layout.digest_area, col, row) {
+                        state.focus = MissionFocus::Digest;
+                        state.dirty = true;
+                        return;
+                    }
+                    if let Some(hit) = state
+                        .layout
+                        .map_nodes
+                        .iter()
+                        .find(|n| rect_contains(n.rect, col, row))
+                        .cloned()
+                    {
+                        handle_map_node_click(state, hit.kind, effects);
+                        return;
+                    }
+                    if rect_contains(state.layout.map_area, col, row) {
                         state.focus = MissionFocus::Sidebar;
                         state.dirty = true;
                     }
@@ -446,7 +476,42 @@ fn apply_mouse_scroll_at(
             }
             state.dirty = true;
         }
+        MissionView::Map => scroll_map_at(state, col, row, up, lines, effects),
     }
+}
+
+fn scroll_map_at(
+    state: &mut MissionState,
+    col: u16,
+    row: u16,
+    up: bool,
+    lines: u16,
+    effects: &mut Vec<MissionEffect>,
+) {
+    if state.digest.open && rect_contains(state.layout.digest_area, col, row) {
+        if up {
+            state.digest.scroll_up(lines);
+        } else {
+            state.digest.scroll_down(lines);
+        }
+        state.dirty = true;
+        return;
+    }
+    let target_col = if rect_contains(state.layout.map_col_rects[0], col, row) {
+        MapColumn::Projects
+    } else if rect_contains(state.layout.map_col_rects[1], col, row) {
+        MapColumn::Captains
+    } else if rect_contains(state.layout.map_col_rects[2], col, row) {
+        MapColumn::Crew
+    } else {
+        state.map.focused_col
+    };
+    let topo = state.map_topology();
+    state
+        .map
+        .step_column(target_col, if up { -1 } else { 1 }, &topo);
+    state.sync_map_and_lazy_load(effects);
+    state.dirty = true;
 }
 
 pub(crate) fn apply_mouse_scroll(
@@ -473,6 +538,15 @@ pub(crate) fn apply_mouse_scroll(
         } else {
             state.overview.scroll_down(lines);
         }
+        state.dirty = true;
+        return;
+    }
+    if state.view == MissionView::Map {
+        let topo = state.map_topology();
+        state
+            .map
+            .step_column(state.map.focused_col, if up { -1 } else { 1 }, &topo);
+        state.sync_map_and_lazy_load(effects);
         state.dirty = true;
         return;
     }
@@ -559,9 +633,15 @@ pub(crate) fn apply_key_action(
                     .insert(cap_id.clone(), DigestLoadStatus::Loading);
                 effects.push(MissionEffect::LoadCaptainDigest(cap_id));
             }
-            if state.view == MissionView::Overview {
+            if matches!(state.view, MissionView::Overview | MissionView::Map) {
                 state.overview.mark_loading();
                 effects.push(MissionEffect::LoadOverview);
+            }
+            if state.view == MissionView::Map
+                && let Some((cap_id, _)) = state.map_topology().selected_captain_target()
+            {
+                state.tree.crew_loading.insert(cap_id.clone());
+                effects.push(MissionEffect::LoadCaptainCrew(cap_id));
             }
         }
         MissionKeyAction::SwitchView(view) => {
@@ -570,9 +650,14 @@ pub(crate) fn apply_key_action(
                 state.focus = MissionFocus::Sidebar;
                 state.narrow_pane = NarrowPane::List;
                 state.clamp_inbox_cursor();
-                if view == MissionView::Overview && state.overview.should_lazy_load() {
+                if matches!(view, MissionView::Overview | MissionView::Map)
+                    && state.overview.should_lazy_load()
+                {
                     state.overview.mark_loading();
                     effects.push(MissionEffect::LoadOverview);
+                }
+                if view == MissionView::Map {
+                    state.sync_map_and_lazy_load(effects);
                 }
             }
         }
@@ -599,6 +684,8 @@ pub(crate) fn apply_key_action(
         }
         MissionKeyAction::MoveUp => apply_move(state, -1, effects),
         MissionKeyAction::MoveDown => apply_move(state, 1, effects),
+        MissionKeyAction::MoveLeft => apply_map_horizontal(state, false, effects),
+        MissionKeyAction::MoveRight => apply_map_horizontal(state, true, effects),
         MissionKeyAction::PageUp => apply_page(state, true, effects),
         MissionKeyAction::PageDown => apply_page(state, false, effects),
         MissionKeyAction::ScrollTop => apply_jump(state, true, effects),
@@ -752,6 +839,13 @@ pub(crate) fn execute_slash_command(
                 effects,
             );
         }
+        SlashCommand::Map => {
+            apply_key_action(
+                state,
+                MissionKeyAction::SwitchView(MissionView::Map),
+                effects,
+            );
+        }
         SlashCommand::Refresh => apply_key_action(state, MissionKeyAction::Refresh, effects),
         SlashCommand::Interrupt => {
             if let Some(active_id) = state.active_thread_id.clone() {
@@ -773,7 +867,9 @@ pub(crate) fn toggle_digest(state: &mut MissionState, effects: &mut Vec<MissionE
     if state.digest.open {
         state.digest.open = false;
         if state.focus == MissionFocus::Digest {
-            state.focus = if state.is_narrow() && state.narrow_pane == NarrowPane::List {
+            state.focus = if state.view == MissionView::Map
+                || (state.is_narrow() && state.narrow_pane == NarrowPane::List)
+            {
                 MissionFocus::Sidebar
             } else if state.chat.is_some() {
                 MissionFocus::Transcript
@@ -848,7 +944,7 @@ pub(crate) fn focus_composer(state: &mut MissionState) {
                 }
             }
         }
-        MissionView::Overview => {}
+        MissionView::Overview | MissionView::Map => {}
     }
 }
 
@@ -868,6 +964,10 @@ pub(crate) fn open_selected_url(state: &mut MissionState, effects: &mut Vec<Miss
                 state.chat.as_ref().map(AttachState::thread_web_url)
             }
         }
+        MissionView::Map => state
+            .map_topology()
+            .focused_thread_id(state.map.focused_col)
+            .map(|id| format!("https://capy.ai/thread/{id}")),
         MissionView::Overview => None,
     };
     if let Some(url) = url {
@@ -906,6 +1006,11 @@ fn apply_move(state: &mut MissionState, delta: isize, effects: &mut Vec<MissionE
                 } else {
                     state.overview.scroll_down(steps);
                 }
+            }
+            MissionView::Map => {
+                let topo = state.map_topology();
+                state.map.step_column(state.map.focused_col, delta, &topo);
+                state.sync_map_and_lazy_load(effects);
             }
         },
         MissionFocus::Transcript => {
@@ -987,6 +1092,11 @@ fn apply_jump(state: &mut MissionState, top: bool, effects: &mut Vec<MissionEffe
                     state.overview.scroll_bottom();
                 }
             }
+            MissionView::Map => {
+                let topo = state.map_topology();
+                state.map.jump_focused(top, &topo);
+                state.sync_map_and_lazy_load(effects);
+            }
         },
         MissionFocus::Transcript => {
             dispatch_chat_key(
@@ -1055,6 +1165,7 @@ fn apply_select(state: &mut MissionState, effects: &mut Vec<MissionEffect>) {
                 }
             }
             MissionView::Overview => {}
+            MissionView::Map => apply_map_select(state, effects),
         },
         MissionFocus::Subagents => {
             dispatch_chat_key(state, KeyAction::SubagentSelect, effects);
@@ -1062,6 +1173,123 @@ fn apply_select(state: &mut MissionState, effects: &mut Vec<MissionEffect>) {
         }
         _ => {}
     }
+}
+
+fn apply_map_horizontal(state: &mut MissionState, right: bool, effects: &mut Vec<MissionEffect>) {
+    if state.view != MissionView::Map || state.focus != MissionFocus::Sidebar {
+        return;
+    }
+    state.map.focused_col = if right {
+        state.map.focused_col.next()
+    } else {
+        state.map.focused_col.prev()
+    };
+    state.sync_map_and_lazy_load(effects);
+}
+
+fn apply_map_select(state: &mut MissionState, effects: &mut Vec<MissionEffect>) {
+    let topo = state.map_topology();
+    match state.map.focused_col {
+        MapColumn::Projects => {
+            if !topo.captains.is_empty() {
+                state.map.focused_col = MapColumn::Captains;
+                state.sync_map_and_lazy_load(effects);
+            }
+        }
+        MapColumn::Captains => {
+            if let Some(cap) = topo.captains.get(topo.selected_captain) {
+                if let Some(cap_id) = cap.captain_id.as_deref() {
+                    open_map_thread_in_chat(state, cap_id, Some(cap_id), effects);
+                } else if !topo.crew.is_empty() {
+                    state.map.focused_col = MapColumn::Crew;
+                }
+            }
+        }
+        MapColumn::Crew => {
+            if let Some(crew) = topo.crew.get(topo.selected_crew) {
+                open_map_thread_in_chat(
+                    state,
+                    &crew.thread_id,
+                    crew.captain_id.as_deref(),
+                    effects,
+                );
+            }
+        }
+    }
+}
+
+fn handle_map_node_click(
+    state: &mut MissionState,
+    kind: MapNodeKind,
+    effects: &mut Vec<MissionEffect>,
+) {
+    state.focus = MissionFocus::Sidebar;
+    match kind {
+        MapNodeKind::Project { index } => {
+            state.map.focused_col = MapColumn::Projects;
+            if state.map.project_idx != index {
+                state.map.project_idx = index;
+                state.map.captain_idx = 0;
+                state.map.captain_scroll = 0;
+                state.map.crew_idx = 0;
+                state.map.crew_scroll = 0;
+            }
+            state.sync_map_and_lazy_load(effects);
+        }
+        MapNodeKind::Captain { index, captain_id } => {
+            let already_selected =
+                state.map.focused_col == MapColumn::Captains && state.map.captain_idx == index;
+            if already_selected && let Some(cap_id) = captain_id.as_deref() {
+                open_map_thread_in_chat(state, cap_id, Some(cap_id), effects);
+                return;
+            }
+            state.map.focused_col = MapColumn::Captains;
+            if state.map.captain_idx != index {
+                state.map.captain_idx = index;
+                state.map.crew_idx = 0;
+                state.map.crew_scroll = 0;
+            }
+            state.sync_map_and_lazy_load(effects);
+        }
+        MapNodeKind::Crew { index, thread_id } => {
+            let already_selected =
+                state.map.focused_col == MapColumn::Crew && state.map.crew_idx == index;
+            let cap_id = state
+                .map_topology()
+                .crew
+                .get(index)
+                .and_then(|c| c.captain_id.clone());
+            if already_selected {
+                open_map_thread_in_chat(state, &thread_id, cap_id.as_deref(), effects);
+                return;
+            }
+            state.map.focused_col = MapColumn::Crew;
+            state.map.crew_idx = index;
+        }
+    }
+    state.dirty = true;
+}
+
+fn open_map_thread_in_chat(
+    state: &mut MissionState,
+    thread_id: &str,
+    captain_id: Option<&str>,
+    effects: &mut Vec<MissionEffect>,
+) {
+    if let Some(cap_id) = captain_id {
+        if state.tree.expand_captain(cap_id) {
+            effects.push(MissionEffect::LoadCaptainCrew(cap_id.to_owned()));
+        }
+    } else {
+        state.tree.standalone_expanded = true;
+    }
+    state.digest.open = false;
+    state.view = MissionView::Captains;
+    state.tree.focus_thread_row(thread_id);
+    state.activate_thread(thread_id, effects);
+    state.focus = MissionFocus::Transcript;
+    state.narrow_pane = NarrowPane::Chat;
+    state.dirty = true;
 }
 
 fn toggle_tree_expand(

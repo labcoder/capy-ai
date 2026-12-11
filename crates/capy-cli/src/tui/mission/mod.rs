@@ -9,6 +9,7 @@ pub mod digest;
 pub mod inbox;
 pub mod keymap;
 pub mod loader;
+pub mod map;
 pub mod modal;
 pub mod overview;
 pub mod runner;
@@ -25,6 +26,7 @@ pub enum MissionView {
     Captains,
     Inbox,
     Overview,
+    Map,
 }
 
 /// Parameters passed from the `capy tui` CLI subcommand.

@@ -27,6 +27,7 @@ pub async fn run(params: TuiCmdParams, out: OutputConfig) -> Result<ExitCode, Cl
         TuiViewArg::Captains => MissionView::Captains,
         TuiViewArg::Inbox => MissionView::Inbox,
         TuiViewArg::Overview => MissionView::Overview,
+        TuiViewArg::Map => MissionView::Map,
     };
     run_mission(
         MissionParams {

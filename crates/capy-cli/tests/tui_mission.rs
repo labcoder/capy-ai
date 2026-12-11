@@ -2401,3 +2401,522 @@ fn mission_click_chat_thumbnail_opens_fullscreen_lightbox_and_occludes_backgroun
     );
     assert!(state.modal.is_none());
 }
+
+#[allow(clippy::too_many_lines)]
+fn sample_map_fixture() -> MissionState {
+    use capy_ai::tui::mission::overview::UsageBalanceStatus;
+    use capy_api::models::{Project, ProjectRepo, ProjectRepoMode, Visibility};
+
+    let mut state = MissionState::new(
+        MissionView::Captains,
+        Some("REXC · Rex Capy".to_owned()),
+        true,
+    );
+
+    let mut falcon = sample_captain(
+        "jam_cap_falcon",
+        "Falcon",
+        ThreadStatus::Working,
+        false,
+        1,
+        2,
+    );
+    falcon.project_id = Some("proj_rexc".to_owned());
+    falcon.avatar = Some(CaptainAvatar {
+        kind: CaptainAvatarKind::Preset,
+        value: Some("falcon".to_owned()),
+        background: Some("#4aa8ff".to_owned()),
+        image: None,
+        library: None,
+    });
+
+    let mut scout = sample_captain("jam_cap_scout", "Scout", ThreadStatus::Idle, false, 0, 1);
+    scout.project_id = Some("proj_rexc".to_owned());
+    scout.avatar = Some(CaptainAvatar {
+        kind: CaptainAvatarKind::Preset,
+        value: Some("scout".to_owned()),
+        background: Some("#5aab6b".to_owned()),
+        image: None,
+        library: None,
+    });
+
+    let mut atlas = sample_captain("jam_cap_atlas", "Atlas", ThreadStatus::Working, true, 0, 1);
+    atlas.project_id = Some("proj_atlas".to_owned());
+
+    let mut crew_1 = sample_thread(
+        "jam_crew_map",
+        "Implement [4] Map topology flowchart",
+        ThreadStatus::Working,
+        Some(("jam_cap_falcon", "Falcon")),
+        Some(conv_ask("ask_map", "Ship topology map?")),
+    );
+    crew_1.project_id = Some("proj_rexc".to_owned());
+    crew_1.has_unreads = true;
+
+    let mut crew_2 = sample_thread(
+        "jam_crew_docs",
+        "Update TUI architecture docs",
+        ThreadStatus::Idle,
+        Some(("jam_cap_falcon", "Falcon")),
+        None,
+    );
+    crew_2.project_id = Some("proj_rexc".to_owned());
+
+    let mut atlas_crew = sample_thread(
+        "jam_crew_atlas",
+        "Verify Atlas pipeline",
+        ThreadStatus::Working,
+        Some(("jam_cap_atlas", "Atlas")),
+        None,
+    );
+    atlas_crew.project_id = Some("proj_atlas".to_owned());
+
+    reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon, scout, atlas],
+            threads: vec![crew_1, crew_2, atlas_crew],
+        },
+    );
+
+    let projects = vec![
+        Project {
+            id: "proj_rexc".to_owned(),
+            name: "Rex Capy".to_owned(),
+            description: None,
+            code: "REXC".to_owned(),
+            visibility: Visibility::Org,
+            repos: vec![ProjectRepo {
+                repo_full_name: "labcoder/capy-ai".to_owned(),
+                base_branch: "main".to_owned(),
+                mode: ProjectRepoMode::Primary,
+            }],
+            created_at: "2026-12-01T00:00:00Z".to_owned(),
+            updated_at: "2026-12-10T00:00:00Z".to_owned(),
+        },
+        Project {
+            id: "proj_atlas".to_owned(),
+            name: "Atlas Core".to_owned(),
+            description: None,
+            code: "ATLS".to_owned(),
+            visibility: Visibility::Org,
+            repos: Vec::new(),
+            created_at: "2026-12-01T00:00:00Z".to_owned(),
+            updated_at: "2026-12-10T00:00:00Z".to_owned(),
+        },
+    ];
+    reduce(
+        &mut state,
+        MissionAction::OverviewLoaded {
+            projects,
+            issue_states: Vec::new(),
+            open_issues: Vec::new(),
+            balance: UsageBalanceStatus::Forbidden,
+        },
+    );
+    state
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn map_view_switches_via_hotkey_slash_and_tab_click_and_renders_three_column_flowchart() {
+    use capy_ai::tui::mission::state::filtered_mission_commands;
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mut state = sample_map_fixture();
+
+    // 1. Hotkey '4' switches cleanly to MissionView::Map.
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('4'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.view, MissionView::Map);
+
+    let (wide, _) = render_text(&mut state, 140, 36);
+    assert!(
+        wide.contains("[4] Map"),
+        "top bar must show [4] Map:
+{wide}"
+    );
+    assert!(
+        wide.contains("PROJECTS"),
+        "missing Projects header:
+{wide}"
+    );
+    assert!(
+        wide.contains("CAPTAINS"),
+        "missing Captains header:
+{wide}"
+    );
+    assert!(
+        wide.contains("CREW THREADS"),
+        "missing Crew header:
+{wide}"
+    );
+    assert!(
+        wide.contains("REXC") && wide.contains("Rex Capy"),
+        "missing Project card:
+{wide}"
+    );
+    assert!(
+        wide.contains("Falcon") && wide.contains("Scout"),
+        "missing Captain cards:
+{wide}"
+    );
+    assert!(
+        wide.contains("Implement [4] Map"),
+        "missing Crew thread card:
+{wide}"
+    );
+    assert!(
+        wide.contains('╭') && wide.contains('╰') && wide.contains('─') && wide.contains('▶'),
+        "flowchart must render rounded cards and Unicode orthogonal connectors:
+{wide}"
+    );
+    assert!(
+        !wide.contains("All / Unassigned"),
+        "All / Unassigned must not appear when all Captains match a project:
+{wide}"
+    );
+
+    // 2. Command palette includes Topology Map entry with shortcut '4'.
+    let cmds = filtered_mission_commands("topology map");
+    assert_eq!(cmds.len(), 1);
+    assert_eq!(cmds[0].shortcut(), "4");
+
+    // 3. Click '[1] Captains & Chat' then click '[4] Map' tab back.
+    let tab_cap = state.layout.tab_captains;
+    let tab_topo = state.layout.tab_map;
+    assert!(tab_topo.width >= 7, "tab_map hit rect must be populated");
+    reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: tab_cap.x + 1,
+            row: tab_cap.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(state.view, MissionView::Captains);
+
+    reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: tab_topo.x + 1,
+            row: tab_topo.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(state.view, MissionView::Map);
+
+    // 4. '/map' slash command from Chat composer switches back to MissionView::Map.
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('1'), KeyModifiers::NONE)),
+    );
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
+    for ch in "/map".chars() {
+        reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.view, MissionView::Map);
+}
+
+#[test]
+fn map_keyboard_navigation_filters_downstream_columns_triggers_lazy_crew_and_opens_chat() {
+    use capy_ai::tui::mission::map::MapColumn;
+
+    let mut state = sample_map_fixture();
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('4'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.map.focused_col, MapColumn::Projects);
+    assert_eq!(state.map.project_idx, 0);
+
+    // Moving down in Projects switches to ATLS -> downstream Captains filter to Atlas and lazy-load crew!
+    let fx_proj = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('j'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.map.project_idx, 1);
+    assert!(
+        fx_proj.contains(&MissionEffect::LoadCaptainCrew("jam_cap_atlas".to_owned())),
+        "switching to a project with an unloaded Captain must trigger lazy LoadCaptainCrew"
+    );
+    let topo_atlas = state.map_topology();
+    assert_eq!(topo_atlas.captains.len(), 1);
+    assert_eq!(topo_atlas.captains[0].name, "Atlas");
+    assert_eq!(topo_atlas.crew.len(), 1);
+    assert_eq!(topo_atlas.crew[0].thread_id, "jam_crew_atlas");
+
+    // Move back up to REXC, press Enter on Project -> advances focus to Captains column.
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('k'), KeyModifiers::NONE)),
+    );
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.map.focused_col, MapColumn::Captains);
+
+    // Press 'd' on Captain card -> opens Digest inspector for Falcon.
+    let fx_digest = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('d'), KeyModifiers::NONE)),
+    );
+    assert!(state.digest.open);
+    assert_eq!(state.digest.captain_id.as_deref(), Some("jam_cap_falcon"));
+    assert!(fx_digest.contains(&MissionEffect::LoadCaptainDigest(
+        "jam_cap_falcon".to_owned()
+    )));
+    // Close digest with 'd' -> returns focus cleanly to Map Sidebar.
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('d'), KeyModifiers::NONE)),
+    );
+    assert!(!state.digest.open);
+    assert_eq!(state.focus, MissionFocus::Sidebar);
+
+    // Move right ('l') into Crew column, down ('j') to second crew thread, press Enter -> opens live Chat!
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('l'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.map.focused_col, MapColumn::Crew);
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('j'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.map.crew_idx, 1);
+    let fx_open = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.view, MissionView::Captains);
+    assert_eq!(state.active_thread_id.as_deref(), Some("jam_crew_docs"));
+    assert!(fx_open.contains(&MissionEffect::FocusThread("jam_crew_docs".to_owned())));
+
+    // Switch back to Map, move left ('h') to Captains, press Enter on Falcon -> opens Captain chat!
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('4'), KeyModifiers::NONE)),
+    );
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('h'), KeyModifiers::NONE)),
+    );
+    assert_eq!(state.map.focused_col, MapColumn::Captains);
+    let fx_cap = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert_eq!(state.view, MissionView::Captains);
+    assert_eq!(state.active_thread_id.as_deref(), Some("jam_cap_falcon"));
+    assert!(fx_cap.contains(&MissionEffect::FocusThread("jam_cap_falcon".to_owned())));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn map_mouse_click_hit_testing_and_wheel_scroll_select_and_open_cards() {
+    use capy_ai::tui::mission::map::{MapColumn, MapNodeKind};
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mut state = sample_map_fixture();
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('4'), KeyModifiers::NONE)),
+    );
+    let _ = render_text(&mut state, 140, 36);
+
+    // 1. Single-click second Project card (ATLS) -> selects project 1.
+    let proj_1 = state
+        .layout
+        .map_nodes
+        .iter()
+        .find(|n| matches!(n.kind, MapNodeKind::Project { index: 1 }))
+        .expect("project 1 hit node")
+        .rect;
+    reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: proj_1.x + 2,
+            row: proj_1.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(state.map.focused_col, MapColumn::Projects);
+    assert_eq!(state.map.project_idx, 1);
+
+    // Re-render and click Project 0 back.
+    let _ = render_text(&mut state, 140, 36);
+    let proj_0 = state
+        .layout
+        .map_nodes
+        .iter()
+        .find(|n| matches!(n.kind, MapNodeKind::Project { index: 0 }))
+        .expect("project 0 hit node")
+        .rect;
+    reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: proj_0.x + 2,
+            row: proj_0.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(state.map.project_idx, 0);
+
+    // 2. Single-click Captain 1 (Scout) -> selects Scout and lazily requests crew load.
+    let _ = render_text(&mut state, 140, 36);
+    let scout_rect = state
+        .layout
+        .map_nodes
+        .iter()
+        .find(|n| matches!(n.kind, MapNodeKind::Captain { index: 1, .. }))
+        .expect("captain 1 hit node")
+        .rect;
+    let fx_sel = reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: scout_rect.x + 2,
+            row: scout_rect.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(state.view, MissionView::Map);
+    assert_eq!(state.map.focused_col, MapColumn::Captains);
+    assert_eq!(state.map.captain_idx, 1);
+    assert!(fx_sel.contains(&MissionEffect::LoadCaptainCrew("jam_cap_scout".to_owned())));
+
+    // Clicking already-selected Scout jumps straight into live Chat!
+    let fx_open_cap = reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: scout_rect.x + 2,
+            row: scout_rect.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(state.view, MissionView::Captains);
+    assert_eq!(state.active_thread_id.as_deref(), Some("jam_cap_scout"));
+    assert!(fx_open_cap.contains(&MissionEffect::FocusThread("jam_cap_scout".to_owned())));
+
+    // 3. Return to Map, scroll wheel up on Captains column -> back to Falcon, click Crew card twice -> opens Crew chat!
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('4'), KeyModifiers::NONE)),
+    );
+    let _ = render_text(&mut state, 140, 36);
+    let cap_col = state.layout.map_col_rects[1];
+    reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: cap_col.x + 2,
+            row: cap_col.y + 2,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(state.map.captain_idx, 0);
+
+    let _ = render_text(&mut state, 140, 36);
+    let crew_0 = state
+        .layout
+        .map_nodes
+        .iter()
+        .find(|n| matches!(n.kind, MapNodeKind::Crew { index: 0, .. }))
+        .expect("crew 0 hit node")
+        .rect;
+    reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: crew_0.x + 2,
+            row: crew_0.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(state.view, MissionView::Map);
+    assert_eq!(state.map.focused_col, MapColumn::Crew);
+
+    let fx_open_crew = reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: crew_0.x + 2,
+            row: crew_0.y + 1,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert_eq!(state.view, MissionView::Captains);
+    assert_eq!(state.active_thread_id.as_deref(), Some("jam_crew_map"));
+    assert!(fx_open_crew.contains(&MissionEffect::FocusThread("jam_crew_map".to_owned())));
+}
+
+#[test]
+fn map_narrow_viewports_collapse_into_vertical_flow_without_panic() {
+    let mut state = sample_map_fixture();
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('4'), KeyModifiers::NONE)),
+    );
+
+    let (narrow_50, _) = render_text(&mut state, 50, 18);
+    assert!(
+        narrow_50.contains("[4] Map"),
+        "50x18:
+{narrow_50}"
+    );
+    assert!(
+        narrow_50.contains("REXC"),
+        "50x18 missing project:
+{narrow_50}"
+    );
+    assert!(
+        narrow_50.contains("Falcon"),
+        "50x18 missing captain:
+{narrow_50}"
+    );
+    assert!(
+        narrow_50.contains("Implement [4] Map"),
+        "50x18 missing crew:
+{narrow_50}"
+    );
+    assert!(
+        !state.layout.map_nodes.is_empty(),
+        "narrow mode must still populate clickable map_nodes"
+    );
+
+    // Ultra-narrow Rex iOS viewport 40x14 must render cleanly without panicking.
+    let (narrow_40, _) = render_text(&mut state, 40, 14);
+    assert!(
+        narrow_40.contains("REXC"),
+        "40x14:
+{narrow_40}"
+    );
+    assert!(
+        narrow_40.contains("Falcon"),
+        "40x14:
+{narrow_40}"
+    );
+}

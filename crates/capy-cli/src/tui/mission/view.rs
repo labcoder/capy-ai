@@ -13,6 +13,7 @@ use crate::tui::mission::MissionView;
 use crate::tui::mission::digest::{DigestRenderCtx, render_digest};
 use crate::tui::mission::inbox::{InboxRenderCtx, render_inbox};
 use crate::tui::mission::keymap::MissionFocus;
+use crate::tui::mission::map::render_map;
 use crate::tui::mission::overview::render_overview;
 use crate::tui::mission::state::{
     MissionHitMap, MissionModal, MissionState, NarrowPane, filtered_mission_commands,
@@ -95,7 +96,7 @@ pub fn render(
         }
     });
     let inbox_items = state.inbox_items();
-    let (tab_cap, tab_inbox, tab_over) = render_top_bar(
+    let (tab_cap, tab_inbox, tab_over, tab_topo) = render_top_bar(
         frame,
         Rect::new(root[0].x, root[0].y, root[0].width, 1),
         state,
@@ -105,6 +106,7 @@ pub fn render(
     state.layout.tab_captains = tab_cap;
     state.layout.tab_inbox = tab_inbox;
     state.layout.tab_overview = tab_over;
+    state.layout.tab_map = tab_topo;
 
     if top_h == 2 {
         render_h_hairline(
@@ -158,6 +160,17 @@ pub fn render(
             regions.overview_viewport_height = vp_h;
             regions.overview_max_scroll = max_s;
         }
+        MissionView::Map => {
+            render_map_view(
+                frame,
+                root[1],
+                state,
+                theme,
+                area.width,
+                occluding_modal,
+                &mut regions,
+            );
+        }
     }
 
     render_footer(frame, root[2], state, theme);
@@ -209,7 +222,7 @@ fn render_top_bar(
     state: &MissionState,
     inbox_count: usize,
     theme: Theme,
-) -> (Rect, Rect, Rect) {
+) -> (Rect, Rect, Rect, Rect) {
     let narrow = area.width < NARROW_BREAKPOINT;
     let cap_style = if state.view == MissionView::Captains {
         theme.accent_style().add_modifier(Modifier::BOLD)
@@ -228,6 +241,11 @@ fn render_top_bar(
     } else {
         theme.dim()
     };
+    let map_style = if state.view == MissionView::Map {
+        theme.accent_style().add_modifier(Modifier::BOLD)
+    } else {
+        theme.dim()
+    };
 
     let cap_label = if narrow {
         "[1] Crew"
@@ -240,10 +258,12 @@ fn render_top_bar(
         "[2] Inbox".to_owned()
     };
     let overview_label = if narrow { "[3] Over" } else { "[3] Overview" };
+    let map_label = "[4] Map";
 
     let cap_len = cap_label.chars().count();
     let inbox_len = inbox_label.chars().count();
     let over_len = overview_label.chars().count();
+    let map_len = map_label.chars().count();
     let mut spans = vec![
         Span::raw(" "),
         Span::styled(cap_label, cap_style),
@@ -251,6 +271,8 @@ fn render_top_bar(
         Span::styled(inbox_label, inbox_style),
         Span::raw("  "),
         Span::styled(overview_label, overview_style),
+        Span::raw("  "),
+        Span::styled(map_label, map_style),
     ];
 
     if !narrow && let Some(proj) = state.project_label.as_deref() {
@@ -285,12 +307,116 @@ fn render_top_bar(
     };
     let inbox_start = 1 + cap_len + 2;
     let over_start = inbox_start + inbox_len + 2;
+    let map_start = over_start + over_len + 2;
     let r_cap = tab_rect(1, cap_len);
     let r_inbox = tab_rect(inbox_start, inbox_len);
     let r_over = tab_rect(over_start, over_len);
+    let r_topo = tab_rect(map_start, map_len);
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
-    (r_cap, r_inbox, r_over)
+    (r_cap, r_inbox, r_over, r_topo)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_map_view(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    state: &mut MissionState,
+    theme: Theme,
+    viewport_cols: u16,
+    occluding_modal: Option<Rect>,
+    regions: &mut MissionFrameRegions,
+) {
+    let narrow = area.width < NARROW_BREAKPOINT;
+    let map_area = if state.digest.open {
+        if narrow {
+            let modal_slice: &[Rect] = occluding_modal.as_slice();
+            let out = render_digest(
+                frame,
+                area,
+                DigestRenderCtx {
+                    digest: &state.digest,
+                    avatar_cache: &mut state.avatar_cache,
+                    image_mode: state.image_mode,
+                    image_config: state.image_config,
+                    occluding_rects: modal_slice,
+                    viewport_cols,
+                    focused: state.focus == MissionFocus::Digest,
+                    theme,
+                },
+            );
+            state.layout.digest_area = area;
+            regions.motion.drawer = Some(area);
+            regions.links.extend(out.links);
+            regions.excluded_rects.extend(out.excluded_rects);
+            if let Some(req) = out.avatar_image_request
+                && !regions
+                    .avatar_image_requests
+                    .iter()
+                    .any(|(k, _)| k == &req.0)
+            {
+                regions.avatar_image_requests.push(req);
+            }
+            regions.digest_max_scroll = out.max_scroll;
+            regions.digest_viewport_height = out.viewport_height;
+            return;
+        }
+        let dig_w = (area.width * 34 / 100).clamp(28, 46);
+        let split = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([
+                Constraint::Min(40),
+                Constraint::Length(1),
+                Constraint::Length(dig_w),
+            ])
+            .split(area);
+        render_v_hairline(frame, split[1], theme);
+        let modal_slice: &[Rect] = occluding_modal.as_slice();
+        let out = render_digest(
+            frame,
+            split[2],
+            DigestRenderCtx {
+                digest: &state.digest,
+                avatar_cache: &mut state.avatar_cache,
+                image_mode: state.image_mode,
+                image_config: state.image_config,
+                occluding_rects: modal_slice,
+                viewport_cols,
+                focused: state.focus == MissionFocus::Digest,
+                theme,
+            },
+        );
+        state.layout.digest_area = split[2];
+        regions.motion.drawer = Some(split[2]);
+        regions.links.extend(out.links);
+        regions.excluded_rects.extend(out.excluded_rects);
+        if let Some(req) = out.avatar_image_request
+            && !regions
+                .avatar_image_requests
+                .iter()
+                .any(|(k, _)| k == &req.0)
+        {
+            regions.avatar_image_requests.push(req);
+        }
+        regions.digest_max_scroll = out.max_scroll;
+        regions.digest_viewport_height = out.viewport_height;
+        split[0]
+    } else {
+        area
+    };
+
+    state.layout.map_area = map_area;
+    let topology = state.map_topology();
+    let map_out = render_map(
+        frame,
+        map_area,
+        &mut state.map,
+        &topology,
+        state.focus == MissionFocus::Sidebar,
+        theme,
+    );
+    state.layout.map_col_rects = map_out.col_rects;
+    state.layout.map_nodes = map_out.nodes;
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -758,6 +884,10 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &MissionState, theme:
         (MissionView::Overview, _, false) => {
             " j/k/PgUp/PgDn scroll · 1 captains · 2 inbox · r refresh · ? help · q quit"
         }
+        (MissionView::Map, _, true) => " h/l col · j/k · Enter chat · d digest · q quit",
+        (MissionView::Map, _, false) => {
+            " h/l col · j/k node · Enter open chat · d digest · r refresh · ? help · q quit"
+        }
     };
 
     frame.render_widget(
@@ -867,8 +997,8 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
     let entries = [
         ("Views, Mouse & Navigation", ""),
         (
-            "  1 / 2 / 3  ·  Click Tabs",
-            "Switch Captains / Needs-You Inbox / Overview",
+            "  1 / 2 / 3 / 4  ·  Click Tabs",
+            "Switch Captains / Inbox / Overview / Topology Map",
         ),
         ("  Click Tree / Glyph", "Open thread · Toggle Captain crew"),
         (
