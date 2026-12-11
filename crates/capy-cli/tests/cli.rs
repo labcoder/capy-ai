@@ -31,3 +31,20 @@ fn help_prints_usage_and_exits_zero() {
         "unexpected --help output:\n{stdout}"
     );
 }
+
+#[test]
+fn bare_capy_on_non_tty_and_with_json_prints_help_and_exits_zero() {
+    for args in [&[][..], &["--json"][..], &["--quiet"][..]] {
+        let out = capy(args);
+        assert!(
+            out.status.success(),
+            "bare capy {args:?} failed on non-TTY: {}",
+            out.status
+        );
+        let stdout = String::from_utf8(out.stdout).expect("stdout is UTF-8");
+        assert!(
+            stdout.contains("Usage: capy"),
+            "bare capy {args:?} on non-TTY must print help:\n{stdout}"
+        );
+    }
+}

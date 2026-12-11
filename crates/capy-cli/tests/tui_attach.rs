@@ -1116,15 +1116,18 @@ fn test_backend_renders_halfblock_png_reports_excluded_rects_and_shields_from_mo
     assert!(rendered.contains("preview skipped (>10 MiB)"));
     assert!(rendered.contains("preview unavailable: corrupt[31m header"));
 
-    // Opening Help modal without overlapping the left-aligned 4x1 image keeps it in excluded_rects.
+    // Opening Help modal at 120x32 without overlapping the left-aligned 22x7 thumbnail card
+    // keeps the preview in excluded_rects.
     reduce(
         &mut state,
         AttachAction::Key(key(KeyCode::Char('?'), KeyModifiers::NONE)),
     );
-    term.draw(|frame| {
-        regions = widgets::render(frame, &mut state, theme, &motion);
-    })
-    .expect("draw non-overlapping modal");
+    let mut wide_modal_term = Terminal::new(TestBackend::new(120, 32)).expect("wide modal term");
+    wide_modal_term
+        .draw(|frame| {
+            regions = widgets::render(frame, &mut state, theme, &motion);
+        })
+        .expect("draw non-overlapping modal");
     assert_eq!(regions.excluded_rects.len(), 1);
 
     // At 64x18, the centered Help modal overlaps the image rect and hides it cleanly.
@@ -1462,8 +1465,8 @@ fn comfortable_vs_compact_density_measure_cap_and_command_palette_toggle() {
     let comf_left_margin = comf_prose_line.chars().take_while(|c| *c == ' ').count();
     let comf_prose_width = comf_prose_line.trim().chars().count();
     assert!(
-        comf_prose_width <= 128 && comf_left_margin >= 10,
-        "comfortable prose on 160-col terminal must cap at ~128 cols and center (margin={comf_left_margin}, width={comf_prose_width}):\n{comf_screen}"
+        comf_left_margin == 2 && comf_prose_width > 130,
+        "comfortable prose on 160-col terminal must use full width with subtle 2-col left padding (margin={comf_left_margin}, width={comf_prose_width}):\n{comf_screen}"
     );
 
     // Toggle density live via Command Palette.
@@ -2851,20 +2854,20 @@ fn wide_window_centers_comfortable_chat_and_right_aligns_you_bubble() {
         "bubble must open with rounded top-left corner: {top_bubble_line}"
     );
 
-    // At 200 cols, Comfortable measure (128 cols) centers with balanced ~36-col margins on both sides.
+    // At 200 cols, Comfortable layout uses full chat width with only subtle 2-col left / 3-col right padding.
     let prose_line = screen
         .lines()
         .find(|l| l.contains("design engineering details"))
         .expect("prose line");
     let left_pad = prose_line.chars().take_while(|c| *c == ' ').count();
     let trimmed_len = prose_line.trim().chars().count();
-    assert!(
-        (30..=40).contains(&left_pad),
-        "expected centered left margin (~36 cols) on 200-col terminal, got {left_pad}:\n{prose_line}"
+    assert_eq!(
+        left_pad, 2,
+        "expected subtle 2-col left padding (no giant centered margins) on 200-col terminal, got {left_pad}:\n{prose_line}"
     );
     assert!(
-        (100..=128).contains(&trimmed_len),
-        "expected responsive measure (100..=128 cols, not cramped 96), got {trimmed_len}:\n{prose_line}"
+        (160..=195).contains(&trimmed_len),
+        "expected full-width measure (~195 cols minus 2-3 col padding), got {trimmed_len}:\n{prose_line}"
     );
 }
 
@@ -2931,4 +2934,352 @@ fn code_card_copy_button_click_copies_exact_raw_code_and_markdown_card_renders()
         state.status_toast.as_deref(),
         Some("Copied code block (2 lines)")
     );
+}
+
+#[test]
+fn separate_image_caches_assign_strictly_distinct_global_kitty_ids() {
+    use std::collections::HashSet;
+
+    let png = tiny_png_bytes(32, 32);
+    let mut chat_cache = ImageCache::new();
+    let mut avatar_cache = ImageCache::new();
+
+    chat_cache.insert_bytes("chat_img_1", &png);
+    avatar_cache.insert_bytes("avatar:falcon:https://cdn.capy.ai/falcon.png", &png);
+
+    let font = ratatui_image::FontSize::new(10, 20);
+    let size_sidebar = ratatui::layout::Size::new(2, 1);
+    let size_digest = ratatui::layout::Size::new(8, 4);
+    let size_thumb = ratatui::layout::Size::new(8, 4);
+    let size_lightbox = ratatui::layout::Size::new(24, 12);
+
+    assert!(
+        avatar_cache
+            .get_or_encode_sliced(
+                "avatar:falcon:https://cdn.capy.ai/falcon.png",
+                ImageProtocol::Kitty,
+                size_sidebar,
+                font,
+                false,
+            )
+            .is_some()
+    );
+    assert!(
+        avatar_cache
+            .get_or_encode_sliced(
+                "avatar:falcon:https://cdn.capy.ai/falcon.png",
+                ImageProtocol::Kitty,
+                size_digest,
+                font,
+                false,
+            )
+            .is_some()
+    );
+    assert!(
+        chat_cache
+            .get_or_encode_sliced("chat_img_1", ImageProtocol::Kitty, size_thumb, font, false)
+            .is_some()
+    );
+    assert!(
+        chat_cache
+            .get_or_encode_sliced(
+                "chat_img_1",
+                ImageProtocol::Kitty,
+                size_lightbox,
+                font,
+                false,
+            )
+            .is_some()
+    );
+
+    let id_sidebar = avatar_cache
+        .cached_kitty_id(
+            "avatar:falcon:https://cdn.capy.ai/falcon.png",
+            size_sidebar,
+            false,
+        )
+        .expect("sidebar avatar Kitty ID");
+    let id_digest = avatar_cache
+        .cached_kitty_id(
+            "avatar:falcon:https://cdn.capy.ai/falcon.png",
+            size_digest,
+            false,
+        )
+        .expect("digest avatar Kitty ID");
+    let id_thumb = chat_cache
+        .cached_kitty_id("chat_img_1", size_thumb, false)
+        .expect("chat thumbnail Kitty ID");
+    let id_lightbox = chat_cache
+        .cached_kitty_id("chat_img_1", size_lightbox, false)
+        .expect("chat lightbox Kitty ID");
+
+    let all_ids = [id_sidebar, id_digest, id_thumb, id_lightbox];
+    assert!(
+        all_ids.iter().all(|&id| id > 0),
+        "IDs must be non-zero: {all_ids:?}"
+    );
+    let unique: HashSet<u32> = all_ids.into_iter().collect();
+    assert_eq!(
+        unique.len(),
+        4,
+        "separate ImageCaches and distinct sizes must never share a Kitty image ID: {all_ids:?}"
+    );
+}
+
+#[test]
+fn consecutive_assistant_messages_across_tool_calls_deduplicate_captain_header() {
+    let mut state = AttachState::new("jam_dedup", false, true);
+    let mut cap_thread = sample_thread(None);
+    cap_thread.captain = Some(capy_api::models::ThreadCaptain {
+        jam_id: "jam_cap_falcon".to_owned(),
+        name: "Falcon".to_owned(),
+        avatar: None,
+    });
+
+    let messages = vec![
+        sample_message(
+            "01M9D_U1",
+            MessageSource::User,
+            "Audit the avatar bug",
+            None,
+        ),
+        sample_message(
+            "01M9D_A1",
+            MessageSource::Assistant,
+            "Inspecting ImageCache and Kitty ID allocation.",
+            None,
+        ),
+        sample_message(
+            "01M9D_T1",
+            MessageSource::Tool,
+            "rg next_kitty_id crates/",
+            Some("bash"),
+        ),
+        sample_message(
+            "01M9D_A2",
+            MessageSource::Assistant,
+            "Found the root cause: per-instance counters collide on i=1.",
+            None,
+        ),
+        sample_message(
+            "01M9D_T2",
+            MessageSource::Tool,
+            "cargo test --workspace",
+            Some("bash"),
+        ),
+        sample_message(
+            "01M9D_A3",
+            MessageSource::Assistant,
+            "Fixed with a process-wide AtomicU32 allocator.",
+            None,
+        ),
+        sample_message("01M9D_U2", MessageSource::User, "Ship it!", None),
+        sample_message(
+            "01M9D_A4",
+            MessageSource::Assistant,
+            "Opening PR targeting main now.",
+            None,
+        ),
+    ];
+
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(cap_thread),
+            messages,
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(120, 42)).expect("term");
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw dedup transcript");
+    let screen = buffer_to_string(term.backend().buffer());
+
+    let header_count = screen.matches("● Falcon").count();
+    assert_eq!(
+        header_count, 2,
+        "expected exactly 1 '● Falcon' header for the multi-tool run + 1 after the second User turn (got {header_count}):\n{screen}"
+    );
+    assert!(
+        screen.contains("Found the root cause")
+            && screen.contains("Fixed with a process-wide AtomicU32")
+            && screen.contains("Opening PR targeting main now."),
+        "all assistant chunks must still render:\n{screen}"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn user_attachments_render_right_aligned_thumbnail_gallery_and_open_clickable_lightbox() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mut state = AttachState::new("jam_gallery", false, true)
+        .with_image_settings(ImageMode::Halfblocks, ImageConfig::for_tests());
+
+    let mut user_msg = sample_message(
+        "01M9GAL_U1",
+        MessageSource::User,
+        "Check these two screenshots:",
+        None,
+    );
+    user_msg.attachments.push(sample_image_attachment(
+        "file_shot_1",
+        "before.png",
+        "image/png",
+        337_920.0,
+    ));
+    user_msg.attachments.push(sample_image_attachment(
+        "file_shot_2",
+        "after.png",
+        "image/png",
+        412_672.0,
+    ));
+
+    reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![user_msg],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let png = tiny_png_bytes(60, 40);
+    state.image_cache.insert_bytes("file_shot_1", &png);
+    state.image_cache.insert_bytes("file_shot_2", &png);
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(120, 34)).expect("term");
+    let mut regions = widgets::FrameRegions::default();
+    term.draw(|f| {
+        regions = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw gallery");
+
+    assert_eq!(
+        state.layout.image_thumbnails.len(),
+        2,
+        "expected 2 clickable image thumbnail hit rects"
+    );
+    let t0 = state.layout.image_thumbnails[0].clone();
+    let t1 = state.layout.image_thumbnails[1].clone();
+
+    // Uniform 22x7 cards packed side-by-side on the same row with 2-col horizontal gap.
+    assert_eq!(t0.rect.width, 22);
+    assert_eq!(t0.rect.height, 7);
+    assert_eq!(t1.rect.width, 22);
+    assert_eq!(t1.rect.height, 7);
+    assert_eq!(
+        t0.rect.y, t1.rect.y,
+        "cards must pack side-by-side on one row"
+    );
+    assert_eq!(
+        t1.rect.x,
+        t0.rect.right() + 2,
+        "cards must have a 2-col gap between them"
+    );
+
+    // User message attachments align flush-right (NOT flush-left!).
+    assert!(
+        t0.rect.x > 60,
+        "User attachments must be right-aligned on 120-col terminal, got x={}",
+        t0.rect.x
+    );
+    assert_eq!(t0.file_id, "file_shot_1");
+    assert_eq!(t1.file_id, "file_shot_2");
+    assert_eq!(regions.excluded_rects.len(), 2);
+
+    // Click thumbnail #0 -> opens ImageLightbox at index 0.
+    reduce(
+        &mut state,
+        AttachAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: t0.rect.x + 2,
+            row: t0.rect.y + 2,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(
+        matches!(
+            &state.modal,
+            Some(ModalKind::ImageLightbox { attachments, index: 0 }) if attachments.len() == 2
+        ),
+        "clicking thumbnail must open ImageLightbox, got {:?}",
+        state.modal
+    );
+
+    // Render with Lightbox open -> shows header, hides background thumbnails (only Lightbox image in excluded_rects).
+    term.draw(|f| {
+        regions = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw lightbox 1/2");
+    let lb_screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        lb_screen.contains("before.png") && lb_screen.contains("1/2"),
+        "lightbox header must show active filename and 1/2:\n{lb_screen}"
+    );
+    assert!(
+        lb_screen.contains("< Prev") && lb_screen.contains("Next >"),
+        "lightbox footer must render navigation buttons:\n{lb_screen}"
+    );
+    assert_eq!(
+        regions.excluded_rects.len(),
+        1,
+        "lightbox must occlude background thumbnails and register only the active lightbox image"
+    );
+    assert!(
+        state.layout.modal_area.width >= 95 && state.layout.modal_area.height >= 26,
+        "lightbox should size up to ~86% of 120x34 viewport, got {:?}",
+        state.layout.modal_area
+    );
+
+    // Right arrow steps to index 1 (after.png · 2/2).
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Right, KeyModifiers::NONE)),
+    );
+    assert!(matches!(
+        &state.modal,
+        Some(ModalKind::ImageLightbox { index: 1, .. })
+    ));
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw lightbox 2/2");
+    let lb_screen2 = buffer_to_string(term.backend().buffer());
+    assert!(
+        lb_screen2.contains("after.png") && lb_screen2.contains("2/2"),
+        "lightbox must advance to after.png (2/2):\n{lb_screen2}"
+    );
+
+    // Clicking the Prev button steps back to index 0.
+    let prev_rect = state.layout.lightbox_prev;
+    reduce(
+        &mut state,
+        AttachAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: prev_rect.x + 1,
+            row: prev_rect.y,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(matches!(
+        &state.modal,
+        Some(ModalKind::ImageLightbox { index: 0, .. })
+    ));
+
+    // Esc closes the Lightbox cleanly.
+    reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    assert!(state.modal.is_none(), "Esc must close the Image Lightbox");
 }

@@ -2263,3 +2263,141 @@ fn sidebar_lower_left_capy_mascot_shows_with_spare_rows_hides_when_short_and_ope
         "hidden mascot must not register clickable links"
     );
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mission_click_chat_thumbnail_opens_fullscreen_lightbox_and_occludes_background_images() {
+    use capy_ai::tui::mission::state::MissionModal;
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mut state = MissionState::new(MissionView::Captains, None, true)
+        .with_image_settings(ImageMode::Halfblocks, ImageConfig::for_tests());
+
+    let falcon = sample_captain("jam_cap_lb", "Falcon", ThreadStatus::Idle, false, 0, 0);
+    reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![falcon],
+            threads: Vec::new(),
+        },
+    );
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    let make_att =
+        |file_id: &str, name: &str, size_bytes: f64| capy_api::models::MessageAttachment {
+            title: None,
+            file: capy_api::models::MessageAttachmentFile {
+                file_id: file_id.to_owned(),
+                name: name.to_owned(),
+                media_type: "image/png".to_owned(),
+                size_bytes,
+                preview: None,
+                preview_bytes: None,
+                width: Some(32.0),
+                height: Some(32.0),
+                page_count: None,
+                source_path: None,
+                content_sha: None,
+                transcript: None,
+            },
+        };
+    let mut user_msg = sample_message("01M9MLB1", MessageSource::User, "Inspect attachment");
+    user_msg
+        .attachments
+        .push(make_att("file_m_1", "ui.png", 128_000.0));
+    user_msg
+        .attachments
+        .push(make_att("file_m_2", "ui2.png", 256_000.0));
+
+    reduce(
+        &mut state,
+        MissionAction::ThreadLoaded {
+            thread_id: "jam_cap_lb".to_owned(),
+            thread: Box::new(sample_thread(
+                "jam_cap_lb",
+                "Falcon",
+                ThreadStatus::Idle,
+                None,
+                None,
+            )),
+            messages: vec![user_msg],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let mut rgba = image::RgbaImage::new(32, 32);
+    for px in rgba.pixels_mut() {
+        *px = image::Rgba([80, 160, 220, 255]);
+    }
+    let dyn_img = std::sync::Arc::new(image::DynamicImage::ImageRgba8(rgba));
+    reduce(
+        &mut state,
+        MissionAction::ImageLoaded {
+            thread_id: "jam_cap_lb".to_owned(),
+            file_id: "file_m_1".to_owned(),
+            image: std::sync::Arc::clone(&dyn_img),
+        },
+    );
+    reduce(
+        &mut state,
+        MissionAction::ImageLoaded {
+            thread_id: "jam_cap_lb".to_owned(),
+            file_id: "file_m_2".to_owned(),
+            image: dyn_img,
+        },
+    );
+
+    let (_screen, regions) = render_text(&mut state, 140, 36);
+    assert_eq!(regions.excluded_rects.len(), 2);
+    let thumb = state
+        .chat
+        .as_ref()
+        .expect("active chat")
+        .layout
+        .image_thumbnails[0]
+        .clone();
+
+    // Click thumbnail in Mission Control chat -> opens full-screen MissionModal::ImageLightbox.
+    reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: thumb.rect.x + 2,
+            row: thumb.rect.y + 2,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(matches!(
+        &state.modal,
+        Some(MissionModal::ImageLightbox { attachments, index: 0 }) if attachments.len() == 2
+    ));
+
+    let (lb_screen, lb_regions) = render_text(&mut state, 140, 36);
+    assert!(
+        lb_screen.contains("ui.png") && lb_screen.contains("1/2"),
+        "Mission Control lightbox must render active image title:\n{lb_screen}"
+    );
+    assert_eq!(
+        lb_regions.excluded_rects.len(),
+        1,
+        "only the lightbox image must remain visible while open"
+    );
+
+    // Navigate with 'l' -> index 1, close with 'q'.
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('l'), KeyModifiers::NONE)),
+    );
+    assert!(matches!(
+        &state.modal,
+        Some(MissionModal::ImageLightbox { index: 1, .. })
+    ));
+    reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('q'), KeyModifiers::NONE)),
+    );
+    assert!(state.modal.is_none());
+}
