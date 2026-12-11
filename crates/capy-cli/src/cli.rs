@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use capy_api::models::{DeliveryMode, FindingStatus, IssuePriority, ReasoningMode, ThreadStatus};
 use clap::{Parser, Subcommand, ValueEnum};
 
-/// An unofficial CLI and TUI for Capy.
+/// An unofficial CLI and TUI for Capy (running bare `capy` opens Mission Control on a TTY).
 #[derive(Debug, Parser)]
 #[command(name = "capy", version, about)]
 #[allow(clippy::struct_excessive_bools)]
@@ -36,6 +36,25 @@ pub struct Args {
 
     #[command(subcommand)]
     pub command: Option<Command>,
+}
+
+impl Command {
+    /// Default `capy tui` invocation launched when bare `capy` runs on an interactive TTY.
+    #[must_use]
+    pub const fn default_tui() -> Self {
+        Self::Tui {
+            project: None,
+            captain: None,
+            thread: None,
+            view: TuiViewArg::Captains,
+            reduced_motion: false,
+            no_mouse: false,
+            images: None,
+            compact: false,
+            theme: None,
+            no_splash: false,
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]

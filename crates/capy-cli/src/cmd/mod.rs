@@ -16,6 +16,7 @@ pub mod threads;
 pub mod tui;
 pub mod usage;
 
+use std::io::{self, IsTerminal as _};
 use std::time::Duration;
 
 use capy_api::{ApiKey, CapyClient};
@@ -34,7 +35,15 @@ tokio::task_local! {
 use crate::cli::{Args, Command, DeliveryArg};
 use crate::config::{Config, config_path, resolve_api_key, resolve_base_url};
 use crate::exit::{CliError, ExitCode};
-use crate::output::{OutputConfig, OutputFlags};
+use crate::output::{OutputConfig, OutputFlags, OutputFormat};
+
+/// Returns `true` when bare `capy` (with no subcommand) should launch `capy tui`
+/// instead of printing CLI help: requires an interactive TTY on stdin and
+/// `OutputFormat::Tty` (stdout TTY with neither `--json` nor `--quiet`).
+#[must_use]
+pub const fn should_launch_default_tui(stdin_is_tty: bool, format: OutputFormat) -> bool {
+    stdin_is_tty && matches!(format, OutputFormat::Tty)
+}
 
 /// Executes the parsed CLI invocation and returns the mapped process exit code.
 pub async fn dispatch(args: Args) -> Result<ExitCode, CliError> {
@@ -44,10 +53,17 @@ pub async fn dispatch(args: Args) -> Result<ExitCode, CliError> {
         no_color: args.no_color,
         no_osc: args.no_osc,
     })?;
-    let Some(command) = args.command else {
-        Args::command().print_help().map_err(CliError::Io)?;
-        println!();
-        return Ok(ExitCode::Ok);
+    let command = match args.command {
+        Some(cmd) => cmd,
+        None => {
+            if should_launch_default_tui(io::stdin().is_terminal(), out.format) {
+                Command::default_tui()
+            } else {
+                Args::command().print_help().map_err(CliError::Io)?;
+                println!();
+                return Ok(ExitCode::Ok);
+            }
+        }
     };
 
     if args.timeout == Some(0) {
@@ -308,4 +324,25 @@ pub(crate) fn build_client(api_key: ApiKey, cfg: &Config) -> Result<CapyClient, 
         builder = builder.read_timeout(timeout);
     }
     builder.build().map_err(CliError::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+
+    use super::should_launch_default_tui;
+    use crate::cli::Args;
+    use crate::output::OutputFormat;
+
+    #[test]
+    fn bare_capy_defaults_to_none_subcommand_and_routes_by_tty_and_format() {
+        let parsed = Args::try_parse_from(["capy"]).expect("bare capy must parse");
+        assert!(parsed.command.is_none());
+
+        assert!(should_launch_default_tui(true, OutputFormat::Tty));
+        assert!(!should_launch_default_tui(false, OutputFormat::Tty));
+        assert!(!should_launch_default_tui(true, OutputFormat::Tsv));
+        assert!(!should_launch_default_tui(true, OutputFormat::Json));
+        assert!(!should_launch_default_tui(true, OutputFormat::Quiet));
+    }
 }
