@@ -156,12 +156,11 @@ function makeFixtureRepo() {
   // A git repo root (even an empty one) stops tag lookup from escaping to a
   // parent repo.
   spawnSync("git", ["init", "-q"], { cwd: tmp });
+  // Repo-local identity: the script itself commits, and CI runners have none.
+  spawnSync("git", ["config", "user.name", "fixture"], { cwd: tmp });
+  spawnSync("git", ["config", "user.email", "fixture@example.com"], { cwd: tmp });
   spawnSync("git", ["add", "-A"], { cwd: tmp });
-  spawnSync(
-    "git",
-    ["-c", "user.name=fixture", "-c", "user.email=fixture@example.com", "commit", "-qm", "fixture"],
-    { cwd: tmp },
-  );
+  spawnSync("git", ["commit", "-qm", "fixture"], { cwd: tmp });
   return { tmp, fixture };
 }
 
@@ -219,7 +218,10 @@ test("cut-release refuses a release without highlights and stages them into the 
     const cut = runCutRelease(tmp, ["0.1.0"]);
     assert.equal(cut.status, 0, cut.stderr);
     assert.deepEqual(
-      spawnSync("git", ["show", "--name-only", "--format=", "HEAD"], { cwd: tmp, encoding: "utf8" }).stdout.trim().split("\n").sort(),
+      spawnSync("git", ["show", "--name-only", "--format=", "HEAD"], { cwd: tmp, encoding: "utf8" })
+        .stdout.trim()
+        .split(/\r?\n/)
+        .sort(),
       ["Cargo.lock", "Cargo.toml", "crates/capy-cli/Cargo.toml", "docs/releases/v0.1.0.md", "package.json"],
     );
     assert.equal(spawnSync("git", ["log", "-1", "--format=%s"], { cwd: tmp, encoding: "utf8" }).stdout.trim(), "chore(release): v0.1.0");
