@@ -198,8 +198,8 @@ When the chat composer is focused and its single-line input starts with `/`, a f
 
 Unless `--no-mouse` (or `Alt+X`) releases SGR mouse capture for native copy:
 
-- **`capy tui`:** click top view tabs (`[1]`, `[2]`, `[3]`) to switch views; click any sidebar Captain or crew thread row to open it immediately (click a Captain's `▸`/`▾` glyph or an already-selected Captain to toggle expand/collapse); click Inbox rows, inline reply box, Transcript, Composer, Subagents, or open Modal / Slash rows directly.
-- **`capy attach`:** click Transcript, Composer, Subagent drawer rows, or Modal / Slash rows directly.
+- **`capy tui`:** click top view tabs (`[1]`, `[2]`, `[3]`) to switch views; click any sidebar Captain or crew thread row to open it immediately (click a Captain's `▸`/`▾` glyph or an already-selected Captain to toggle expand/collapse); click the lower-left Capy mascot (shown when vertical space allows) to open `https://capy.ai/threads`; click Inbox rows, inline reply box, Transcript, Composer, Subagents, or open Modal / Slash rows directly. On launch, only the single Captain with the most recent `last_activity_at` expands automatically (every other Captain and `Standalone Threads` start collapsed, and refreshes preserve manual toggles).
+- **`capy attach` & `capy tui` transcript:** single-click `⧉ Copy` in any fenced code card header to copy the exact raw code block via OSC 52 + OS clipboard, click Markdown links to open them, click tool pills (`▸`/`▾`) to toggle details, or drag to copy text.
 - **Wheel scrolling:** routes to whichever pane your cursor hovers over (Sidebar tree, Digest inspector, Inbox list, Subagents drawer, open Modal/Slash popup, Overview, or Transcript).
 
 ## Themes, Captain avatars & Bayer Braille dither
@@ -224,14 +224,19 @@ Unless `--no-mouse` (or `Alt+X`) releases SGR mouse capture for native copy:
 ## Density & visual layout
 
 Both `capy tui` and `capy attach` use borderless structural chrome separated by
-subtle hairlines, Capy-web rounded bubbles for user turns, unboxed flush-left
-prose for Capy turns, collapsible tool-call pills (`▸`/`▾`), and
-syntax-highlighted fenced code cards.
+subtle hairlines, right-aligned `You` rounded bubbles for user turns, Captain
+speaker headers (`● Falcon` tinted in the Captain's hex accent, falling back to
+`● Capy` on standalone threads) with quiet right-aligned model/time metadata,
+left-accented (`┆`) collapsible tool-call pill clusters, and Capy-web two-zone
+syntax-highlighted code cards (including `markdown`/`md` highlighting and a
+clickable `⧉ Copy` header button). In `capy tui`, visible Captains lazily
+render 2×1 mini avatar thumbnails in the sidebar when `avatar.image` is set.
 
-- **`comfortable` *(default)*:** generous breathing room, padded sidebar/chat
-  margins, and a ~96-column readable prose measure on wide terminals.
-- **`compact`:** tighter 1-row spacing and full-width utilization. Pass
-  `--compact`, persist `[ui] density = "compact"` via
+- **`comfortable` *(default)*:** generous breathing room, responsive sidebar
+  width (`28`/`32`/`36` cols), and a responsive chat measure up to 128 columns
+  that centers cleanly on wide windows (`> 136` cols).
+- **`compact`:** tighter 1-row spacing and full-width utilization with 1-col
+  margins. Pass `--compact`, persist `[ui] density = "compact"` via
   `capy config set ui.density compact`, or switch live from the Command
   Palette (`Ctrl+P` / `:` → **Toggle density (comfortable / compact)**).
 
