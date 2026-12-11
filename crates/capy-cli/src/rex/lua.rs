@@ -69,7 +69,29 @@ local function format_thread_subtitle(t)
   return table.concat(parts, " · ")
 end
 
+local function tui_command(capy_bin, project)
+  local cmd = { capy_bin, "tui" }
+  if project ~= nil and project ~= "" then
+    cmd[#cmd + 1] = "--project"
+    cmd[#cmd + 1] = tostring(project)
+  end
+  return cmd
+end
+
+local function require_ui_pick()
+  if rex.ui == nil or rex.ui.pick == nil then
+    error("Rex UI picker (rex.ui.pick) is unavailable in this Rex build; pass arguments directly or use Capy: Toggle Floating HUD", 0)
+  end
+end
+
+local function require_ui_input()
+  if rex.ui == nil or rex.ui.input == nil then
+    error("Rex UI input (rex.ui.input) is unavailable in this Rex build; pass arguments directly or use Capy: Toggle Floating HUD", 0)
+  end
+end
+
 local function pick_thread(capy_bin, project, title)
+  require_ui_pick()
   local args = { "threads", "ls", "--json" }
   if project ~= nil and project ~= "" then
     args[#args + 1] = "--project"
@@ -102,6 +124,7 @@ local function pick_thread(capy_bin, project, title)
 end
 
 local function pick_project(capy_bin)
+  require_ui_pick()
   local projects = run_capy_json(capy_bin, { "projects", "ls", "--json" })
   local count = math.min(#projects, 2000)
   local items = {}
@@ -158,9 +181,9 @@ function M.setup(opts)
   rex.action{
     name = "capy_hud",
     title = "Capy: Toggle Floating HUD",
-    description = "Open or close a centered floating Capy pane",
+    description = "Open or close a centered floating Capy HUD",
     category = "Capy",
-    keywords = "capy hud floating attach",
+    keywords = "capy hud floating tui attach",
     args = { thread_id = "string?" },
     run = function(ctx, args)
       local sid = ctx.session_id or "default"
@@ -175,12 +198,12 @@ function M.setup(opts)
 
       local cmd = opts.hud_command
       if cmd == nil then
-        local thread_id = (args and args.thread_id)
-          or pick_thread(capy_bin, default_project, "Capy HUD: Attach to Thread")
-        if thread_id == nil then
-          return nil
+        local thread_id = args and args.thread_id
+        if thread_id ~= nil and thread_id ~= "" then
+          cmd = { capy_bin, "attach", thread_id }
+        else
+          cmd = tui_command(capy_bin, default_project)
         end
-        cmd = { capy_bin, "attach", thread_id }
       end
 
       local layer, err = rex.session.new_layer{
@@ -231,11 +254,15 @@ function M.setup(opts)
         return nil
       end
 
-      local msg = (args and args.message) or rex.ui.input{
-        title = "Send message to Capy",
-        placeholder = "Message…",
-        confirm = "Send",
-      }
+      local msg = args and args.message
+      if msg == nil then
+        require_ui_input()
+        msg = rex.ui.input{
+          title = "Send message to Capy",
+          placeholder = "Message…",
+          confirm = "Send",
+        }
+      end
       if msg == nil or msg == "" then
         return nil
       end
@@ -266,11 +293,15 @@ function M.setup(opts)
         return nil
       end
 
-      local prompt = (args and args.prompt) or rex.ui.input{
-        title = "New Capy Thread (" .. tostring(project_code) .. ")",
-        placeholder = "Describe the task…",
-        confirm = "Create & Attach",
-      }
+      local prompt = args and args.prompt
+      if prompt == nil then
+        require_ui_input()
+        prompt = rex.ui.input{
+          title = "New Capy Thread (" .. tostring(project_code) .. ")",
+          placeholder = "Describe the task…",
+          confirm = "Create & Attach",
+        }
+      end
       if prompt == nil or prompt == "" then
         return nil
       end
@@ -295,12 +326,18 @@ function M.setup(opts)
     run = function(_ctx, args)
       local cmd = opts.workspace_command
       if cmd == nil then
-        local thread_id = (args and args.thread_id)
-          or pick_thread(capy_bin, default_project, "Capy Workspace: Pick Thread")
-        if thread_id == nil then
-          return nil
+        local thread_id = args and args.thread_id
+        if thread_id ~= nil and thread_id ~= "" then
+          cmd = { capy_bin, "attach", thread_id }
+        elseif rex.ui ~= nil and rex.ui.pick ~= nil then
+          local picked = pick_thread(capy_bin, default_project, "Capy Workspace: Pick Thread")
+          if picked == nil then
+            return nil
+          end
+          cmd = { capy_bin, "attach", picked }
+        else
+          cmd = tui_command(capy_bin, default_project)
         end
-        cmd = { capy_bin, "attach", thread_id }
       end
 
       local shell = "com.superlogical.terminal.shell"
@@ -553,5 +590,20 @@ return {}
         ] {
             assert!(lua.contains(needle), "missing Rex API call: {needle}");
         }
+    }
+
+    #[test]
+    fn hud_defaults_to_tui_and_rex_ui_is_guarded() {
+        let lua = generate_capy_lua();
+
+        assert!(lua.contains("local function tui_command(capy_bin, project)"));
+        assert!(lua.contains(r#"local cmd = { capy_bin, "tui" }"#));
+        assert!(lua.contains("cmd = tui_command(capy_bin, default_project)"));
+        assert!(lua.contains(r#"cmd = { capy_bin, "attach", thread_id }"#));
+        assert!(lua.contains("elseif rex.ui ~= nil and rex.ui.pick ~= nil then"));
+        assert!(lua.contains("if rex.ui == nil or rex.ui.pick == nil then"));
+        assert!(lua.contains("Rex UI picker (rex.ui.pick) is unavailable in this Rex build"));
+        assert!(lua.contains("if rex.ui == nil or rex.ui.input == nil then"));
+        assert!(lua.contains("Rex UI input (rex.ui.input) is unavailable in this Rex build"));
     }
 }

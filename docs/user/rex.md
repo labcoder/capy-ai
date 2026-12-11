@@ -9,7 +9,7 @@
 | Capability | Without `capy rex install` | With `capy rex install` |
 | --- | --- | --- |
 | Live `capy attach` pane, status badges, OSC 8 links | Works automatically | Works automatically |
-| Floating Capy HUD (`Cmd+Shift+C`) | Manual split/window | Opens or toggles centered floating layer |
+| Floating Capy HUD (`Cmd+Shift+C`) | Manual split/window | Opens or toggles centered `capy tui` floating layer |
 | Native Rex Command Palette (`Cmd+Shift+P`) | None | `Capy:` actions for open, quick send, new thread, workspace |
 | Session Restore (OSC 7577) | Untrusted unless you add a rule | Allowlists read-only `capy attach` and `capy tui` |
 | Attention hook for `rex do` scripts | Manual event filtering | `require("capy").watch_attention(...)` helper |
@@ -55,12 +55,14 @@ Removes the managed `capy.lua` (refusing locally modified files unless `--force`
 
 After installing and reloading Rex config:
 
-- **`Cmd+Shift+C`** (`shift+cmd+c`): **Capy: Toggle Floating HUD** — opens or closes a centered floating layer (`bounds = { 0.09, 0.08, 0.82, 0.84 }`) attached to a picked thread.
+- **`Cmd+Shift+C`** (`shift+cmd+c`): **Capy: Toggle Floating HUD** — opens or closes a centered floating layer (`bounds = { 0.09, 0.08, 0.82, 0.84 }`) running `capy tui` directly (filtering by `project` when configured, or attaching directly when `thread_id` is passed).
 - **`Cmd+Shift+P`** -> type `Capy:`:
   - **Capy: Open Thread in Split…** (`capy_open_thread`): picks a thread via `capy threads ls --json` and attaches in a horizontal split.
   - **Capy: Quick Message…** (`capy_quick_send`): picks a thread, prompts for text, and runs `capy send` without opening a TUI.
   - **Capy: New Thread…** (`capy_new_thread`): picks a project via `capy projects ls --json`, prompts for a prompt, creates the thread, and attaches in a split.
-  - **Capy: Open Captain Workspace** (`capy_workspace`): opens a 50/50 split window with a shell and an attached `capy` pane.
+  - **Capy: Open Captain Workspace** (`capy_workspace`): opens a 50/50 split window with a shell and an attached `capy` pane (picking a thread when `rex.ui.pick` is available, or launching `capy tui` directly).
+
+> Interactive picker and input actions (`capy_open_thread`, `capy_quick_send`, `capy_new_thread`) gracefully explain if `rex.ui.pick` or `rex.ui.input` are unavailable on older Rex previews, and still work when arguments are passed directly.
 
 ## Customizing `require("capy").setup(opts)`
 
