@@ -107,11 +107,18 @@ local function pick_thread(capy_bin, project, title)
     if label == nil or label == "" then
       label = t.id
     end
+    local icon = "code"
+    if t.needsYou then
+      icon = "star"
+    elseif t.status == "working" then
+      icon = "clock"
+    end
     items[#items + 1] = {
       id = t.id,
       title = tostring(label),
       subtitle = format_thread_subtitle(t),
       detail = format_thread_detail(t),
+      icon = icon,
     }
   end
 
@@ -135,12 +142,60 @@ local function pick_project(capy_bin)
       title = tostring(p.name or p.code),
       subtitle = tostring(p.id or ""),
       detail = tostring(p.code),
+      icon = "folder",
     }
   end
 
   local selected, _why = rex.ui.pick{
     title = "Capy Project",
     placeholder = "Filter projects…",
+    items = items,
+  }
+  return selected
+end
+
+local function pick_captain(capy_bin, project, title)
+  require_ui_pick()
+  local args = { "captains", "ls", "--json" }
+  if project ~= nil and project ~= "" then
+    args[#args + 1] = "--project"
+    args[#args + 1] = tostring(project)
+  end
+
+  local captains = run_capy_json(capy_bin, args)
+  if #captains == 0 then
+    return nil
+  end
+  if #captains == 1 then
+    return captains[1].id
+  end
+
+  local items = {}
+  for i = 1, #captains do
+    local c = captains[i]
+    local label = c.name
+    if label == nil or label == "" then
+      label = c.title
+    end
+    if label == nil or label == "" then
+      label = c.id
+    end
+    local detail = tostring(c.status or "idle")
+    if c.needsYou then
+      detail = "needs you"
+    end
+    items[#items + 1] = {
+      id = c.id,
+      title = tostring(label),
+      subtitle = tostring(c.crewCount or 0) .. " crew · " .. string.sub(tostring(c.id), 1, 12),
+      detail = detail,
+      icon = "person",
+    }
+  end
+
+  local selected, _why = rex.ui.pick{
+    title = title,
+    placeholder = "Filter captains…",
     items = items,
   }
   return selected
@@ -177,6 +232,8 @@ function M.setup(opts)
   end
   local hud_bounds = opts.hud_bounds or { 0.09, 0.08, 0.82, 0.84 }
   local default_project = opts.project
+  local has_ui_pick = rex.ui ~= nil and rex.ui.pick ~= nil
+  local has_ui_input = rex.ui ~= nil and rex.ui.input ~= nil
 
   rex.action{
     name = "capy_hud",
@@ -189,10 +246,21 @@ function M.setup(opts)
       local sid = ctx.session_id or "default"
       local existing = hud_layers[sid]
       if existing ~= nil then
+        -- Persist the layer across toggles when the Rex Server supports
+        -- set_layer_state; fall back to close/recreate if it errors or the
+        -- layer vanished (e.g. the user closed it manually).
+        if rex.session ~= nil and rex.session.set_layer_state ~= nil then
+          local target = existing.minimized and "normal" or "minimized"
+          local ok, res = pcall(rex.session.set_layer_state, { layer_id = existing.layer_id, state = target })
+          if ok and res ~= nil then
+            existing.minimized = not existing.minimized
+            return { layer_id = existing.layer_id, state = target }
+          end
+        end
         hud_layers[sid] = nil
-        local _closed, close_err = rex.session.close_layer{ layer_id = existing }
+        local _closed, close_err = rex.session.close_layer{ layer_id = existing.layer_id }
         if close_err == nil then
-          return { closed = existing }
+          return { closed = existing.layer_id }
         end
       end
 
@@ -218,103 +286,126 @@ function M.setup(opts)
       if layer == nil then
         error(err, 0)
       end
-      hud_layers[sid] = layer.layer_id
+      hud_layers[sid] = { layer_id = layer.layer_id, minimized = false }
       return layer
     end,
   }
 
-  rex.action{
-    name = "capy_open_thread",
-    title = "Capy: Open Thread in Split…",
-    description = "Pick a Capy thread and open `capy attach` in a new split",
-    category = "Capy",
-    keywords = "capy open attach thread split",
-    args = { thread_id = "string?" },
-    run = function(_ctx, args)
-      local thread_id = (args and args.thread_id)
-        or pick_thread(capy_bin, default_project, "Open Capy Thread in Split")
-      if thread_id == nil then
-        return nil
-      end
-      return open_attach_split(capy_bin, thread_id)
-    end,
-  }
+  -- Picker and input actions stay hidden on Rex builds without rex.ui so the
+  -- Command Palette never offers items that would fail at run time.
+  if has_ui_pick then
+    rex.action{
+      name = "capy_open_thread",
+      title = "Capy: Open Thread in Split…",
+      description = "Pick a Capy thread and open `capy attach` in a new split",
+      category = "Capy",
+      keywords = "capy open attach thread split",
+      args = { thread_id = "string?" },
+      run = function(_ctx, args)
+        local thread_id = (args and args.thread_id)
+          or pick_thread(capy_bin, default_project, "Open Capy Thread in Split")
+        if thread_id == nil then
+          return nil
+        end
+        return open_attach_split(capy_bin, thread_id)
+      end,
+    }
 
-  rex.action{
-    name = "capy_quick_send",
-    title = "Capy: Quick Message…",
-    description = "Send a message to a Capy thread without opening a TUI",
-    category = "Capy",
-    keywords = "capy send message steer reply",
-    args = { thread_id = "string?", message = "string?" },
-    run = function(_ctx, args)
-      local thread_id = (args and args.thread_id)
-        or pick_thread(capy_bin, default_project, "Send Message to Capy Thread")
-      if thread_id == nil then
-        return nil
-      end
+    rex.action{
+      name = "capy_message_captain",
+      title = "Capy: Message Captain",
+      description = "Open your Captain's existing thread directly in a split to message them",
+      category = "Capy",
+      keywords = "capy captain message chat falcon direct",
+      args = { captain_id = "string?" },
+      run = function(_ctx, args)
+        local captain_id = (args and args.captain_id)
+          or pick_captain(capy_bin, default_project, "Message Captain")
+        if captain_id == nil then
+          return nil
+        end
+        return open_attach_split(capy_bin, captain_id)
+      end,
+    }
+  end
 
-      local msg = args and args.message
-      if msg == nil then
-        require_ui_input()
-        msg = rex.ui.input{
-          title = "Send message to Capy",
-          placeholder = "Message…",
-          confirm = "Send",
-        }
-      end
-      if msg == nil or msg == "" then
-        return nil
-      end
+  if has_ui_pick and has_ui_input then
+    rex.action{
+      name = "capy_quick_send",
+      title = "Capy: Quick Message…",
+      description = "Send a message to a Capy thread without opening a TUI",
+      category = "Capy",
+      keywords = "capy send message steer reply",
+      args = { thread_id = "string?", message = "string?" },
+      run = function(_ctx, args)
+        local thread_id = (args and args.thread_id)
+          or pick_thread(capy_bin, default_project, "Send Message to Capy Thread")
+        if thread_id == nil then
+          return nil
+        end
 
-      local r, err = rex.exec({ capy_bin, "send", thread_id, msg }, { timeout = 30 })
-      if r == nil then
-        error("failed to execute " .. capy_bin .. ": " .. tostring(err), 0)
-      end
-      if not r.ok then
-        local detail = trim(r.stderr)
-        if detail == "" then detail = trim(r.stdout) end
-        error("capy send failed (exit " .. tostring(r.code) .. "): " .. detail, 0)
-      end
-      return { thread_id = thread_id, sent = true }
-    end,
-  }
+        local msg = args and args.message
+        if msg == nil then
+          require_ui_input()
+          msg = rex.ui.input{
+            title = "Send message to Capy",
+            placeholder = "Message…",
+            confirm = "Send",
+          }
+        end
+        if msg == nil or msg == "" then
+          return nil
+        end
 
-  rex.action{
-    name = "capy_new_thread",
-    title = "Capy: New Thread…",
-    description = "Create a new Capy thread in a project and attach in a split",
-    category = "Capy",
-    keywords = "capy new create thread project",
-    args = { project = "string?", prompt = "string?" },
-    run = function(_ctx, args)
-      local project_code = (args and args.project) or pick_project(capy_bin)
-      if project_code == nil then
-        return nil
-      end
+        local r, err = rex.exec({ capy_bin, "send", thread_id, msg }, { timeout = 30 })
+        if r == nil then
+          error("failed to execute " .. capy_bin .. ": " .. tostring(err), 0)
+        end
+        if not r.ok then
+          local detail = trim(r.stderr)
+          if detail == "" then detail = trim(r.stdout) end
+          error("capy send failed (exit " .. tostring(r.code) .. "): " .. detail, 0)
+        end
+        return { thread_id = thread_id, sent = true }
+      end,
+    }
 
-      local prompt = args and args.prompt
-      if prompt == nil then
-        require_ui_input()
-        prompt = rex.ui.input{
-          title = "New Capy Thread (" .. tostring(project_code) .. ")",
-          placeholder = "Describe the task…",
-          confirm = "Create & Attach",
-        }
-      end
-      if prompt == nil or prompt == "" then
-        return nil
-      end
+    rex.action{
+      name = "capy_new_thread",
+      title = "Capy: New Thread…",
+      description = "Create a new Capy thread in a project and attach in a split",
+      category = "Capy",
+      keywords = "capy new create thread project",
+      args = { project = "string?", prompt = "string?" },
+      run = function(_ctx, args)
+        local project_code = (args and args.project) or pick_project(capy_bin)
+        if project_code == nil then
+          return nil
+        end
 
-      local thread = run_capy_json(capy_bin, {
-        "threads", "new", "--project", project_code, "--json", prompt,
-      })
-      if thread.id == nil or thread.id == "" then
-        error("capy threads new did not return a thread id", 0)
-      end
-      return open_attach_split(capy_bin, thread.id)
-    end,
-  }
+        local prompt = args and args.prompt
+        if prompt == nil then
+          require_ui_input()
+          prompt = rex.ui.input{
+            title = "New Capy Thread (" .. tostring(project_code) .. ")",
+            placeholder = "Describe the task…",
+            confirm = "Create & Attach",
+          }
+        end
+        if prompt == nil or prompt == "" then
+          return nil
+        end
+
+        local thread = run_capy_json(capy_bin, {
+          "threads", "new", "--project", project_code, "--json", prompt,
+        })
+        if thread.id == nil or thread.id == "" then
+          error("capy threads new did not return a thread id", 0)
+        end
+        return open_attach_split(capy_bin, thread.id)
+      end,
+    }
+  end
 
   rex.action{
     name = "capy_workspace",
@@ -578,6 +669,7 @@ return {}
             "[\"--view\"] = { \"keep\", values = 1 }",
             "rex.session.new_layer{",
             "rex.session.close_layer{",
+            "rex.session.set_layer_state",
             "rex.session.new_split{",
             "rex.session.new_window{",
             "rex.layout.block{",
@@ -605,5 +697,39 @@ return {}
         assert!(lua.contains("Rex UI picker (rex.ui.pick) is unavailable in this Rex build"));
         assert!(lua.contains("if rex.ui == nil or rex.ui.input == nil then"));
         assert!(lua.contains("Rex UI input (rex.ui.input) is unavailable in this Rex build"));
+    }
+
+    #[test]
+    fn message_captain_action_is_registered_with_ui_gating_and_icons() {
+        let lua = generate_capy_lua();
+
+        assert!(lua.contains("local has_ui_pick = rex.ui ~= nil and rex.ui.pick ~= nil"));
+        assert!(lua.contains("local has_ui_input = rex.ui ~= nil and rex.ui.input ~= nil"));
+        assert!(lua.contains("if has_ui_pick then"));
+        assert!(lua.contains("if has_ui_pick and has_ui_input then"));
+        assert!(lua.contains(r#"name = "capy_message_captain","#));
+        assert!(lua.contains(r#"title = "Capy: Message Captain""#));
+        assert!(lua.contains(r#"or pick_captain(capy_bin, default_project, "Message Captain")"#));
+        assert!(lua.contains("return open_attach_split(capy_bin, captain_id)"));
+        assert!(lua.contains(r#"local args = { "captains", "ls", "--json" }"#));
+        assert!(lua.contains("return captains[1].id"));
+        assert!(lua.contains(r#"icon = "person""#));
+        assert!(lua.contains(r#"icon = "folder""#));
+        assert!(lua.contains(r#"icon = "star""#));
+        assert!(lua.contains(r#"icon = "clock""#));
+        assert!(lua.contains(r#"icon = "code""#));
+    }
+
+    #[test]
+    fn hud_toggle_persists_layer_state_with_close_fallback() {
+        let lua = generate_capy_lua();
+
+        assert!(lua.contains("rex.session ~= nil and rex.session.set_layer_state ~= nil"));
+        assert!(lua.contains(
+            "pcall(rex.session.set_layer_state, { layer_id = existing.layer_id, state = target })"
+        ));
+        assert!(lua.contains("existing.minimized = not existing.minimized"));
+        assert!(lua.contains("hud_layers[sid] = { layer_id = layer.layer_id, minimized = false }"));
+        assert!(lua.contains("rex.session.close_layer{ layer_id = existing.layer_id }"));
     }
 }
