@@ -1,4 +1,4 @@
-//! Centered modals: Command Palette, live scrollable Model Picker, and Help overlay.
+//! Centered modals: Command Palette, live scrollable Model Picker, Help overlay, and Image Lightbox.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -6,11 +6,28 @@ use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
 
+use crate::output::format_bytes;
 use crate::term::sanitize::sanitize_single_line;
-use crate::tui::modal::ModelPickerItem;
+use crate::tui::dither;
+use crate::tui::images::{
+    ImageCache, ImageConfig, ImageLoadRequest, ImageMode, ImageProtocol, ImageStatus,
+    render_sliced_image, select_image_protocol,
+};
+use crate::tui::modal::{LightboxItem, ModelPickerItem};
 use crate::tui::state::{AttachState, ModalKind};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::header::truncate_chars;
+
+/// Layout, hit-test, Kitty exclusion, and lazy image requests produced by modal rendering.
+#[derive(Debug, Default)]
+pub struct ModalRenderOutput {
+    pub rect: Rect,
+    pub rows: Vec<(Rect, usize)>,
+    pub lightbox_prev: Rect,
+    pub lightbox_next: Rect,
+    pub excluded_rects: Vec<Rect>,
+    pub image_requests: Vec<ImageLoadRequest>,
+}
 
 /// Clears `rect` and paints every cell with `theme.modal_surface()` so underlying
 /// text never bleeds through centered modals or the floating `/` slash popup.
@@ -31,16 +48,21 @@ pub(crate) fn fill_modal_surface(frame: &mut Frame<'_>, rect: Rect, theme: Theme
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
-    state: &AttachState,
+    state: &mut AttachState,
     modal: &ModalKind,
     theme: Theme,
-) -> (Rect, Vec<(Rect, usize)>) {
+) -> ModalRenderOutput {
     let rect = modal_rect(area, modal);
     fill_modal_surface(frame, rect, theme);
 
-    let rows = match modal {
+    match modal {
         ModalKind::CommandPalette { query, selected } => {
-            render_command_palette(frame, rect, query, *selected, theme)
+            let rows = render_command_palette(frame, rect, query, *selected, theme);
+            ModalRenderOutput {
+                rect,
+                rows,
+                ..ModalRenderOutput::default()
+            }
         }
         ModalKind::ModelPicker { query, selected } => {
             let items = state.filtered_model_items(query);
@@ -49,7 +71,7 @@ pub fn render(
             } else {
                 state.model_catalog.len()
             };
-            render_model_picker_list(
+            let rows = render_model_picker_list(
                 frame,
                 rect,
                 query,
@@ -58,24 +80,318 @@ pub fn render(
                 total,
                 state.active_model_label(),
                 theme,
-            )
+            );
+            ModalRenderOutput {
+                rect,
+                rows,
+                ..ModalRenderOutput::default()
+            }
         }
         ModalKind::Help => {
             render_help(frame, rect, theme);
-            Vec::new()
+            ModalRenderOutput {
+                rect,
+                ..ModalRenderOutput::default()
+            }
         }
-    };
-
-    (rect, rows)
+        ModalKind::ImageLightbox { attachments, index } => render_image_lightbox(
+            frame,
+            rect,
+            attachments,
+            *index,
+            &mut state.image_cache,
+            state.image_mode,
+            state.image_config,
+            area.width,
+            theme,
+        ),
+    }
 }
 
 pub(crate) fn modal_rect(area: Rect, modal: &ModalKind) -> Rect {
-    let (target_w, target_h) = match modal {
-        ModalKind::CommandPalette { .. } => (66, 18),
-        ModalKind::ModelPicker { .. } => (74, 18),
-        ModalKind::Help => (72, 24),
+    match modal {
+        ModalKind::CommandPalette { .. } => centered_modal_rect(area, 66, 18),
+        ModalKind::ModelPicker { .. } => centered_modal_rect(area, 74, 18),
+        ModalKind::Help => centered_modal_rect(area, 72, 24),
+        ModalKind::ImageLightbox { .. } => lightbox_modal_rect(area),
+    }
+}
+
+/// Computes the centered Image Lightbox modal frame (~86% of the terminal viewport).
+pub(crate) fn lightbox_modal_rect(area: Rect) -> Rect {
+    let target_w = u16::try_from((u32::from(area.width) * 86) / 100).unwrap_or(area.width);
+    let target_h = u16::try_from((u32::from(area.height) * 86) / 100).unwrap_or(area.height);
+    let max_w = area.width.saturating_sub(2).max(1);
+    let max_h = area.height.saturating_sub(2).max(1);
+    let width = target_w.clamp(24.min(max_w), max_w).min(area.width);
+    let height = target_h.clamp(10.min(max_h), max_h).min(area.height);
+    let x = area.x + area.width.saturating_sub(width) / 2;
+    let y = area.y + area.height.saturating_sub(height) / 2;
+    Rect::new(x, y, width, height)
+}
+
+/// Renders the centered full-screen Image Lightbox modal (shared by `capy attach` and `capy tui`).
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::cast_precision_loss
+)]
+pub(crate) fn render_image_lightbox(
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    attachments: &[LightboxItem],
+    index: usize,
+    image_cache: &mut ImageCache,
+    image_mode: ImageMode,
+    image_config: ImageConfig,
+    viewport_cols: u16,
+    theme: Theme,
+) -> ModalRenderOutput {
+    let mut out = ModalRenderOutput {
+        rect,
+        ..ModalRenderOutput::default()
     };
-    centered_modal_rect(area, target_w, target_h)
+    let surface = theme.modal_surface();
+
+    let total = attachments.len();
+    let clamped_idx = if total == 0 { 0 } else { index % total };
+    let active_item = attachments.get(clamped_idx);
+
+    let title_text = if let Some(item) = active_item {
+        let name = sanitize_single_line(&item.filename);
+        let size = format_bytes(item.size_bytes as f64);
+        let pos = format!("{}/{total}", clamped_idx + 1);
+        let max_title = usize::from(rect.width.saturating_sub(4)).max(8);
+        let full = format!("{name} · {size} · {pos}");
+        format!(" {} ", truncate_chars(&full, max_title))
+    } else {
+        " Image Preview ".to_owned()
+    };
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .style(surface)
+        .border_style(theme.on_modal_bg(theme.border(true)))
+        .title(Span::styled(
+            title_text,
+            theme
+                .on_modal_bg(theme.accent_style())
+                .add_modifier(Modifier::BOLD),
+        ));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+
+    if inner.width < 4 || inner.height < 3 {
+        return out;
+    }
+
+    let show_rule = inner.height >= 4;
+    let chunks = if show_rule {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Min(1),
+                Constraint::Length(1),
+                Constraint::Length(1),
+            ])
+            .split(inner)
+    } else {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(1), Constraint::Length(1)])
+            .split(inner)
+    };
+
+    let canvas_outer = chunks[0];
+    let footer_area = if show_rule {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "─".repeat(usize::from(chunks[1].width)),
+                theme.on_modal_bg(theme.hairline()),
+            )))
+            .style(surface),
+            chunks[1],
+        );
+        chunks[2]
+    } else {
+        chunks[1]
+    };
+
+    let pad_x = u16::from(canvas_outer.width >= 10);
+    let img_area = Rect::new(
+        canvas_outer.x.saturating_add(pad_x),
+        canvas_outer.y,
+        canvas_outer.width.saturating_sub(pad_x.saturating_mul(2)),
+        canvas_outer.height,
+    );
+
+    if let Some(item) = active_item {
+        let protocol = select_image_protocol(
+            image_mode,
+            image_config.caps,
+            image_config.osc_policy,
+            viewport_cols,
+        );
+        match image_cache.status(&item.file_id) {
+            ImageStatus::Idle => {
+                if protocol == ImageProtocol::Off {
+                    render_centered_lightbox_msg(
+                        frame,
+                        img_area,
+                        "Inline image previews are off (press g to enable)",
+                        theme,
+                    );
+                } else {
+                    out.image_requests.push(ImageLoadRequest {
+                        file_id: item.file_id.clone(),
+                        size_bytes: item.size_bytes as f64,
+                    });
+                    render_centered_lightbox_msg(frame, img_area, "Loading image…", theme);
+                }
+            }
+            ImageStatus::Loading => {
+                render_centered_lightbox_msg(frame, img_area, "Loading image…", theme);
+            }
+            ImageStatus::TooLarge => {
+                render_centered_lightbox_msg(frame, img_area, "Preview skipped (>10 MiB)", theme);
+            }
+            ImageStatus::Failed(reason) => {
+                let msg = format!("Preview unavailable: {}", sanitize_single_line(reason));
+                render_centered_lightbox_msg(frame, img_area, &msg, theme);
+            }
+            ImageStatus::Ready { .. } => {
+                if protocol == ImageProtocol::Off {
+                    render_centered_lightbox_msg(
+                        frame,
+                        img_area,
+                        "Inline image previews are off (press g to enable)",
+                        theme,
+                    );
+                } else if let Some(fitted) = image_cache.fitted_cell_size(
+                    &item.file_id,
+                    img_area.width,
+                    img_area.height,
+                    image_config.font_size,
+                ) {
+                    let draw_x = img_area
+                        .x
+                        .saturating_add(img_area.width.saturating_sub(fitted.width) / 2);
+                    let draw_y = img_area
+                        .y
+                        .saturating_add(img_area.height.saturating_sub(fitted.height) / 2);
+                    let draw_rect = Rect::new(draw_x, draw_y, fitted.width, fitted.height);
+
+                    if protocol == ImageProtocol::Dither {
+                        if let Some(decoded) = image_cache.get_decoded(&item.file_id) {
+                            dither::render_bayer_braille_image(frame, draw_rect, &decoded, theme);
+                            out.excluded_rects.push(draw_rect);
+                        }
+                    } else if let Some(sliced) = image_cache.get_or_encode_sliced(
+                        &item.file_id,
+                        protocol,
+                        fitted,
+                        image_config.font_size,
+                        image_config.caps.is_tmux,
+                    ) {
+                        render_sliced_image(frame, draw_rect, sliced, 0, 0);
+                        out.excluded_rects.push(draw_rect);
+                    }
+                }
+            }
+        }
+    }
+
+    render_lightbox_footer(frame, footer_area, total, theme, &mut out);
+    out
+}
+
+fn render_centered_lightbox_msg(frame: &mut Frame<'_>, area: Rect, msg: &str, theme: Theme) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let clipped = truncate_chars(msg, usize::from(area.width));
+    let pad_x = usize::from(area.width).saturating_sub(clipped.chars().count()) / 2;
+    let mid_y = area.y.saturating_add(area.height / 2);
+    let line = Line::from(vec![
+        Span::styled(" ".repeat(pad_x), theme.modal_surface()),
+        Span::styled(clipped, theme.on_modal_bg(theme.dim())),
+    ])
+    .style(theme.modal_surface());
+    frame.render_widget(
+        Paragraph::new(line).style(theme.modal_surface()),
+        Rect::new(area.x, mid_y, area.width, 1),
+    );
+}
+
+fn render_lightbox_footer(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    total: usize,
+    theme: Theme,
+    out: &mut ModalRenderOutput,
+) {
+    let surface = theme.modal_surface();
+    let w = usize::from(area.width);
+    if w < 6 {
+        return;
+    }
+
+    if total > 1 && w >= 20 {
+        let prev_label = " < Prev ";
+        let next_label = " Next > ";
+        let prev_w = prev_label.chars().count();
+        let next_w = next_label.chars().count();
+        let mid_budget = w.saturating_sub(prev_w + next_w);
+        let hint = if mid_budget >= 36 {
+            "[←/→ prev/next · o open · Esc close]"
+        } else if mid_budget >= 20 {
+            "[←/→ · o · Esc]"
+        } else {
+            ""
+        };
+        let hint_len = hint.chars().count();
+        let left_gap = mid_budget.saturating_sub(hint_len) / 2;
+        let right_gap = mid_budget.saturating_sub(hint_len + left_gap);
+
+        let btn_style = theme
+            .on_modal_bg(theme.accent_style())
+            .add_modifier(Modifier::BOLD);
+        let line = Line::from(vec![
+            Span::styled(prev_label, btn_style),
+            Span::styled(" ".repeat(left_gap), surface),
+            Span::styled(hint, theme.on_modal_bg(theme.dim())),
+            Span::styled(" ".repeat(right_gap), surface),
+            Span::styled(next_label, btn_style),
+        ])
+        .style(surface);
+        frame.render_widget(Paragraph::new(line).style(surface), area);
+
+        let prev_u16 = u16::try_from(prev_w).unwrap_or(0);
+        let next_u16 = u16::try_from(next_w).unwrap_or(0);
+        out.lightbox_prev = Rect::new(area.x, area.y, prev_u16, 1);
+        out.lightbox_next = Rect::new(
+            area.x.saturating_add(area.width.saturating_sub(next_u16)),
+            area.y,
+            next_u16,
+            1,
+        );
+    } else {
+        let hint = if w >= 36 && total > 1 {
+            "[←/→ prev/next · o open · Esc close]"
+        } else if w >= 22 {
+            "[o open · Esc close]"
+        } else {
+            "[Esc close]"
+        };
+        let pad = w.saturating_sub(hint.chars().count()) / 2;
+        let line = Line::from(vec![
+            Span::styled(" ".repeat(pad), surface),
+            Span::styled(hint, theme.on_modal_bg(theme.dim())),
+        ])
+        .style(surface);
+        frame.render_widget(Paragraph::new(line).style(surface), area);
+    }
 }
 
 pub(crate) fn centered_modal_rect(area: Rect, target_w: u16, target_h: u16) -> Rect {

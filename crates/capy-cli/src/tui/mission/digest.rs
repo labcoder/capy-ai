@@ -192,8 +192,11 @@ pub fn render_digest(
             .map(str::trim)
             .filter(|u| !u.is_empty())
     {
-        let header_h = if inner.height >= 10 { 4 } else { 3 };
-        let avatar_w = if inner.width >= 28 { 8 } else { 6 };
+        let (avatar_w, header_h) = if inner.height >= 10 && inner.width >= 28 {
+            (8, 4)
+        } else {
+            (6, 3)
+        };
         let header_split = Layout::default()
             .direction(Direction::Vertical)
             .constraints([

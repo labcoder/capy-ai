@@ -25,7 +25,8 @@ use crate::tui::slash;
 use crate::tui::state::{AttachHitMap, AttachState};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::modal::{
-    centered_modal_rect, fill_modal_surface, render_model_picker_list, render_palette_list,
+    ModalRenderOutput, centered_modal_rect, fill_modal_surface, lightbox_modal_rect,
+    render_image_lightbox, render_model_picker_list, render_palette_list,
 };
 use crate::tui::widgets::{
     NARROW_BREAKPOINT, composer, header, render_h_hairline, render_v_hairline, subagents,
@@ -85,7 +86,14 @@ pub fn render(
         ])
         .split(area);
 
-    let occluding_modal = state.modal.as_ref().map(|m| modal_rect(area, m));
+    // Hide every background thumbnail & avatar cleanly while the Image Lightbox is open.
+    let occluding_modal = state.modal.as_ref().map(|m| {
+        if matches!(m, MissionModal::ImageLightbox { .. }) {
+            area
+        } else {
+            modal_rect(area, m)
+        }
+    });
     let inbox_items = state.inbox_items();
     let (tab_cap, tab_inbox, tab_over) = render_top_bar(
         frame,
@@ -161,8 +169,8 @@ pub fn render(
     {
         link_occluders.push(chat.layout.slash_popup_area);
     }
-    if let Some(modal) = &state.modal {
-        let m_rect = modal_rect(area, modal);
+    if let Some(modal) = state.modal.clone() {
+        let m_rect = modal_rect(area, &modal);
         dim_modal_backdrop(
             frame.buffer_mut(),
             area,
@@ -170,12 +178,24 @@ pub fn render(
             &regions.excluded_rects,
             theme,
         );
-        let (modal_rect, modal_rows) = render_modal(frame, area, state, modal, theme);
-        state.layout.modal_area = modal_rect;
-        state.layout.modal_rows = modal_rows;
+        let modal_out = render_modal(frame, area, state, &modal, theme);
+        state.layout.modal_area = modal_out.rect;
+        state.layout.modal_rows = modal_out.rows;
+        state.layout.lightbox_prev = modal_out.lightbox_prev;
+        state.layout.lightbox_next = modal_out.lightbox_next;
+        regions.excluded_rects.extend(modal_out.excluded_rects);
+        for req in modal_out.image_requests {
+            if !regions
+                .image_requests
+                .iter()
+                .any(|existing| existing.file_id == req.file_id)
+            {
+                regions.image_requests.push(req);
+            }
+        }
         regions.motion.backdrop = Some(area);
-        regions.motion.modal = Some(modal_rect);
-        link_occluders.push(modal_rect);
+        regions.motion.modal = Some(modal_out.rect);
+        link_occluders.push(modal_out.rect);
     }
 
     filter_occluded_links(&mut regions.links, &link_occluders);
@@ -623,6 +643,7 @@ fn render_chat_pane(
     chat.layout.links = tx_out.hit_links;
     chat.layout.code_copy_buttons = tx_out.code_copy_buttons;
     chat.layout.tool_pills = tx_out.tool_pills;
+    chat.layout.image_thumbnails = tx_out.image_thumbnails;
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
     regions.excluded_rects.extend(tx_out.excluded_rects);
@@ -746,31 +767,36 @@ fn render_footer(frame: &mut Frame<'_>, area: Rect, state: &MissionState, theme:
 }
 
 fn modal_rect(area: Rect, modal: &MissionModal) -> Rect {
-    let (target_w, target_h) = match modal {
-        MissionModal::CommandPalette { .. } => (66, 19),
-        MissionModal::ModelPicker { .. } => (74, 18),
-        MissionModal::Help => (72, 24),
-    };
-    centered_modal_rect(area, target_w, target_h)
+    match modal {
+        MissionModal::CommandPalette { .. } => centered_modal_rect(area, 66, 19),
+        MissionModal::ModelPicker { .. } => centered_modal_rect(area, 74, 18),
+        MissionModal::Help => centered_modal_rect(area, 72, 24),
+        MissionModal::ImageLightbox { .. } => lightbox_modal_rect(area),
+    }
 }
 
 fn render_modal(
     frame: &mut Frame<'_>,
     area: Rect,
-    state: &MissionState,
+    state: &mut MissionState,
     modal: &MissionModal,
     theme: Theme,
-) -> (Rect, Vec<(Rect, usize)>) {
+) -> ModalRenderOutput {
     let rect = modal_rect(area, modal);
     fill_modal_surface(frame, rect, theme);
 
-    let rows = match modal {
+    match modal {
         MissionModal::CommandPalette { query, selected } => {
             let items: Vec<(String, String)> = filtered_mission_commands(query)
                 .into_iter()
                 .map(|cmd| (cmd.label().to_owned(), cmd.shortcut().to_owned()))
                 .collect();
-            render_palette_list(frame, rect, query, *selected, &items, theme)
+            let rows = render_palette_list(frame, rect, query, *selected, &items, theme);
+            ModalRenderOutput {
+                rect,
+                rows,
+                ..ModalRenderOutput::default()
+            }
         }
         MissionModal::ModelPicker { query, selected } => {
             let items = state.filtered_model_items(query);
@@ -783,15 +809,45 @@ fn render_modal(
                 .chat
                 .as_ref()
                 .and_then(AttachState::active_model_label);
-            render_model_picker_list(frame, rect, query, *selected, &items, total, current, theme)
+            let rows = render_model_picker_list(
+                frame, rect, query, *selected, &items, total, current, theme,
+            );
+            ModalRenderOutput {
+                rect,
+                rows,
+                ..ModalRenderOutput::default()
+            }
         }
         MissionModal::Help => {
             render_help(frame, rect, theme);
-            Vec::new()
+            ModalRenderOutput {
+                rect,
+                ..ModalRenderOutput::default()
+            }
         }
-    };
-
-    (rect, rows)
+        MissionModal::ImageLightbox { attachments, index } => {
+            let image_mode = state.image_mode;
+            let image_config = state.image_config;
+            if let Some(chat) = state.chat.as_mut() {
+                render_image_lightbox(
+                    frame,
+                    rect,
+                    attachments,
+                    *index,
+                    &mut chat.image_cache,
+                    image_mode,
+                    image_config,
+                    area.width,
+                    theme,
+                )
+            } else {
+                ModalRenderOutput {
+                    rect,
+                    ..ModalRenderOutput::default()
+                }
+            }
+        }
+    }
 }
 
 fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {

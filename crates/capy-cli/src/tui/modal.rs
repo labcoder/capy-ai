@@ -1,17 +1,61 @@
-//! Modal state machine: Command Palette, Model Picker, and Help overlay.
+//! Modal state machine: Command Palette, Model Picker, Help overlay, and Image Lightbox.
 
 use capy_api::models::{ModelEntry, ReasoningMode};
 use crossterm::event::{KeyCode, KeyEvent};
+use ratatui::layout::Rect;
 
 use crate::tui::keymap::{Focus, KeyAction};
 use crate::tui::state::{AttachEffect, AttachState, DEFAULT_MODELS};
 
+/// Clickable image thumbnail card recorded during transcript rendering.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImageThumbnailHit {
+    pub rect: Rect,
+    pub file_id: String,
+    pub filename: String,
+    pub size_bytes: u64,
+}
+
+/// One image attachment displayed inside the centered Image Lightbox carousel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LightboxItem {
+    pub file_id: String,
+    pub filename: String,
+    pub size_bytes: u64,
+}
+
 /// Active modal dialog overlay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModalKind {
-    CommandPalette { query: String, selected: usize },
-    ModelPicker { query: String, selected: usize },
+    CommandPalette {
+        query: String,
+        selected: usize,
+    },
+    ModelPicker {
+        query: String,
+        selected: usize,
+    },
     Help,
+    ImageLightbox {
+        attachments: Vec<LightboxItem>,
+        index: usize,
+    },
+}
+
+/// Steps the active lightbox index by `delta` with clean wrap-around across `len` items.
+pub(crate) fn step_lightbox_index(index: &mut usize, len: usize, delta: isize) {
+    if len <= 1 {
+        *index = 0;
+        return;
+    }
+    let cur = *index % len;
+    *index = if delta < 0 {
+        let step = delta.unsigned_abs() % len;
+        (cur + len - step) % len
+    } else {
+        let step = delta.unsigned_abs() % len;
+        (cur + step) % len
+    };
 }
 
 /// Rich model entry displayed in the scrollable Model Picker modal.
@@ -279,10 +323,14 @@ pub fn filtered_model_items(
 }
 
 pub(crate) fn move_modal_selection(state: &mut AttachState, delta: isize) {
+    if let Some(ModalKind::ImageLightbox { attachments, index }) = &mut state.modal {
+        step_lightbox_index(index, attachments.len(), delta);
+        return;
+    }
     let count = match &state.modal {
         Some(ModalKind::CommandPalette { query, .. }) => filtered_palette_commands(query).len(),
         Some(ModalKind::ModelPicker { query, .. }) => state.filtered_model_items(query).len(),
-        Some(ModalKind::Help) | None => return,
+        Some(ModalKind::Help | ModalKind::ImageLightbox { .. }) | None => return,
     };
     if count == 0 {
         return;
@@ -323,7 +371,7 @@ pub(crate) fn confirm_modal(state: &mut AttachState, effects: &mut Vec<AttachEff
             }
         }
         Some(ModalKind::Help) => state.close_modal(effects),
-        None => {}
+        Some(ModalKind::ImageLightbox { .. }) | None => {}
     }
 }
 
@@ -338,6 +386,19 @@ pub(crate) fn handle_modal_input(
                 state.close_modal(effects);
             }
         }
+        Some(ModalKind::ImageLightbox { attachments, index }) => match key.code {
+            KeyCode::Left | KeyCode::Char('h' | 'H') => {
+                step_lightbox_index(index, attachments.len(), -1);
+            }
+            KeyCode::Right | KeyCode::Char('l' | 'L') => {
+                step_lightbox_index(index, attachments.len(), 1);
+            }
+            KeyCode::Char('q' | 'Q') => state.close_modal(effects),
+            KeyCode::Char('o' | 'O') => {
+                state.apply_key_action(KeyAction::OpenExternalUrl, effects);
+            }
+            _ => {}
+        },
         Some(
             ModalKind::CommandPalette { query, selected }
             | ModalKind::ModelPicker { query, selected },

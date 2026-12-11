@@ -10,13 +10,24 @@ use crate::tui::mission::actions::{
 };
 use crate::tui::mission::keymap::MissionKeyAction;
 use crate::tui::mission::state::{MissionEffect, MissionState};
+use crate::tui::modal::{LightboxItem, step_lightbox_index};
 
 /// Active centered modal overlay in `capy tui`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MissionModal {
-    CommandPalette { query: String, selected: usize },
-    ModelPicker { query: String, selected: usize },
+    CommandPalette {
+        query: String,
+        selected: usize,
+    },
+    ModelPicker {
+        query: String,
+        selected: usize,
+    },
     Help,
+    ImageLightbox {
+        attachments: Vec<LightboxItem>,
+        index: usize,
+    },
 }
 
 /// Commands exposed in the Mission Control Command Palette.
@@ -126,10 +137,14 @@ pub fn filtered_mission_commands(query: &str) -> Vec<MissionPaletteCommand> {
 }
 
 pub(crate) fn move_modal_selection(state: &mut MissionState, delta: isize) {
+    if let Some(MissionModal::ImageLightbox { attachments, index }) = &mut state.modal {
+        step_lightbox_index(index, attachments.len(), delta);
+        return;
+    }
     let count = match &state.modal {
         Some(MissionModal::CommandPalette { query, .. }) => filtered_mission_commands(query).len(),
         Some(MissionModal::ModelPicker { query, .. }) => state.filtered_model_items(query).len(),
-        Some(MissionModal::Help) | None => return,
+        Some(MissionModal::Help | MissionModal::ImageLightbox { .. }) | None => return,
     };
     if count == 0 {
         return;
@@ -168,7 +183,7 @@ pub(crate) fn confirm_modal(state: &mut MissionState, effects: &mut Vec<MissionE
             }
         }
         Some(MissionModal::Help) => state.close_modal(effects),
-        None => {}
+        Some(MissionModal::ImageLightbox { .. }) | None => {}
     }
 }
 
@@ -183,6 +198,17 @@ pub(crate) fn handle_modal_input(
                 state.close_modal(effects);
             }
         }
+        Some(MissionModal::ImageLightbox { attachments, index }) => match key.code {
+            KeyCode::Left | KeyCode::Char('h' | 'H') => {
+                step_lightbox_index(index, attachments.len(), -1);
+            }
+            KeyCode::Right | KeyCode::Char('l' | 'L') => {
+                step_lightbox_index(index, attachments.len(), 1);
+            }
+            KeyCode::Char('q' | 'Q') => state.close_modal(effects),
+            KeyCode::Char('o' | 'O') => open_selected_url(state, effects),
+            _ => {}
+        },
         Some(
             MissionModal::CommandPalette { query, selected }
             | MissionModal::ModelPicker { query, selected },

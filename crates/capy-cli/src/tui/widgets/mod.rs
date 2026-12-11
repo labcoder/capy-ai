@@ -121,7 +121,14 @@ pub fn render(
         );
     }
 
-    let occluding_modal = state.modal.as_ref().map(|m| modal::modal_rect(area, m));
+    // Hide every background thumbnail cleanly while the Image Lightbox is open.
+    let occluding_modal = state.modal.as_ref().map(|m| {
+        if matches!(m, crate::tui::state::ModalKind::ImageLightbox { .. }) {
+            area
+        } else {
+            modal::modal_rect(area, m)
+        }
+    });
     let slash_open = state.is_slash_popup_open();
     let slash_matches = if slash_open {
         state.slash_matches()
@@ -169,6 +176,7 @@ pub fn render(
     state.layout.links = tx_out.hit_links;
     state.layout.code_copy_buttons = tx_out.code_copy_buttons;
     state.layout.tool_pills = tx_out.tool_pills;
+    state.layout.image_thumbnails = tx_out.image_thumbnails;
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
     regions.excluded_rects = tx_out.excluded_rects;
@@ -187,8 +195,8 @@ pub fn render(
         state.layout.slash_rows = rows;
     }
 
-    if let Some(modal_kind) = &state.modal {
-        let m_rect = modal::modal_rect(area, modal_kind);
+    if let Some(modal_kind) = state.modal.clone() {
+        let m_rect = modal::modal_rect(area, &modal_kind);
         dim_modal_backdrop(
             frame.buffer_mut(),
             area,
@@ -196,11 +204,23 @@ pub fn render(
             &regions.excluded_rects,
             theme,
         );
-        let (modal_rect, modal_rows) = modal::render(frame, area, state, modal_kind, theme);
-        state.layout.modal_area = modal_rect;
-        state.layout.modal_rows = modal_rows;
+        let modal_out = modal::render(frame, area, state, &modal_kind, theme);
+        state.layout.modal_area = modal_out.rect;
+        state.layout.modal_rows = modal_out.rows;
+        state.layout.lightbox_prev = modal_out.lightbox_prev;
+        state.layout.lightbox_next = modal_out.lightbox_next;
+        regions.excluded_rects.extend(modal_out.excluded_rects);
+        for req in modal_out.image_requests {
+            if !regions
+                .image_requests
+                .iter()
+                .any(|existing| existing.file_id == req.file_id)
+            {
+                regions.image_requests.push(req);
+            }
+        }
         regions.motion.backdrop = Some(area);
-        regions.motion.modal = Some(modal_rect);
+        regions.motion.modal = Some(modal_out.rect);
     }
 
     filter_occluded_links(&mut regions.links, &occluding_rects);

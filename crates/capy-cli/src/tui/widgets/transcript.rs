@@ -14,10 +14,10 @@ use crate::output::format_bytes;
 use crate::term::osc8::LinkSpan;
 use crate::term::sanitize::sanitize_single_line;
 use crate::tui::images::{
-    ImageLoadRequest, ImageMode, ImageProtocol, ImageStatus, MAX_IMAGE_ROWS,
-    MIN_PREVIEW_INNER_COLS, is_supported_image_attachment, render_sliced_image,
-    select_image_protocol,
+    ImageLoadRequest, ImageMode, ImageProtocol, ImageStatus, MIN_PREVIEW_INNER_COLS,
+    is_supported_image_attachment, render_sliced_image, select_image_protocol,
 };
+use crate::tui::modal::ImageThumbnailHit;
 use crate::tui::selection::{RenderedViewport, apply_selection_highlight};
 use crate::tui::state::{AskReplyState, AttachState};
 use crate::tui::theme::Theme;
@@ -30,11 +30,15 @@ use crate::tui::widgets::links::{
 
 const BRAILLE_SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-/// Maximum readable prose measure in `Comfortable` density (responsively scaled & centered on wide panes).
-pub const COMFORTABLE_MAX_MEASURE: u16 = 128;
+/// Fixed outer width (columns) of a uniform framed image thumbnail card.
+pub const THUMB_CARD_WIDTH: u16 = 22;
 
-/// Chat pane width threshold above which `Comfortable` content centers with balanced editorial margins.
-pub const COMFORTABLE_CENTER_THRESHOLD: u16 = 136;
+/// Fixed outer height (rows) of a uniform framed image thumbnail card
+/// (1 top border + 4 preview rows + 1 caption row + 1 bottom border).
+pub const THUMB_CARD_HEIGHT: u16 = 7;
+
+const THUMB_PREVIEW_ROWS: u16 = 4;
+const THUMB_GAP_X: u16 = 2;
 
 pub struct TranscriptRenderOutput {
     pub streaming_rail: Option<Rect>,
@@ -42,11 +46,19 @@ pub struct TranscriptRenderOutput {
     pub hit_links: Vec<(Rect, String)>,
     pub code_copy_buttons: Vec<(Rect, String)>,
     pub tool_pills: Vec<(Rect, String)>,
+    pub image_thumbnails: Vec<ImageThumbnailHit>,
     pub viewport: RenderedViewport,
     pub excluded_rects: Vec<Rect>,
     pub image_requests: Vec<ImageLoadRequest>,
     pub viewport_height: u16,
     pub max_scroll: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpeakerKind {
+    User,
+    Assistant,
+    Unknown,
 }
 
 struct RenderedRow {
@@ -65,45 +77,50 @@ struct ImagePlacement {
     x_offset: u16,
 }
 
+struct ThumbnailCardPlacement {
+    row_start: usize,
+    row_count: usize,
+    x_offset: u16,
+    width: u16,
+    file_id: String,
+    filename: String,
+    size_bytes: u64,
+}
+
 struct AttachmentRow {
     file_id: String,
     size_bytes: f64,
-    row_idx: usize,
+    row_start: usize,
+    row_end: usize,
 }
 
 struct BuiltTranscript {
     rows: Vec<RenderedRow>,
     placements: Vec<ImagePlacement>,
+    thumbnail_cards: Vec<ThumbnailCardPlacement>,
     attachment_rows: Vec<AttachmentRow>,
 }
 
-/// Computes the responsive content rectangle for the chat column (centered on wide panes in `Comfortable` mode).
+/// Computes the full-width responsive content rectangle for the chat column:
+/// subtle 2-col left / 2–3-col right padding in `Comfortable` mode, 1-col padding in `Compact`.
 pub(crate) fn chat_content_rect(area: Rect, density: UiDensity) -> Rect {
     match density {
         UiDensity::Comfortable => {
-            let pad_x: u16 = if area.width >= 100 {
-                3
-            } else if area.width >= 60 {
-                2
+            let (pad_left, pad_right) = if area.width >= 100 {
+                (2_u16, 3_u16)
+            } else if area.width >= 20 {
+                (2_u16, 2_u16)
             } else {
-                u16::from(area.width >= 20)
+                let p = u16::from(area.width >= 10);
+                (p, p)
             };
-            let avail_w = area.width.saturating_sub(pad_x.saturating_mul(2));
-            let width = avail_w.min(COMFORTABLE_MAX_MEASURE);
-            let left_offset = if area.width > COMFORTABLE_CENTER_THRESHOLD {
-                area.width.saturating_sub(width) / 2
-            } else {
-                pad_x
-            };
-            Rect::new(
-                area.x.saturating_add(left_offset),
-                area.y,
-                width,
-                area.height,
-            )
+            let width = area
+                .width
+                .saturating_sub(pad_left.saturating_add(pad_right));
+            Rect::new(area.x.saturating_add(pad_left), area.y, width, area.height)
         }
         UiDensity::Compact => {
-            let pad_x = u16::from(area.width >= 30);
+            let pad_x = u16::from(area.width >= 20);
             let width = area.width.saturating_sub(pad_x.saturating_mul(2));
             Rect::new(area.x.saturating_add(pad_x), area.y, width, area.height)
         }
@@ -153,6 +170,7 @@ pub(crate) fn render_with_focus(
             hit_links,
             code_copy_buttons: Vec::new(),
             tool_pills: Vec::new(),
+            image_thumbnails: Vec::new(),
             viewport: RenderedViewport::default(),
             excluded_rects: Vec::new(),
             image_requests: Vec::new(),
@@ -208,6 +226,7 @@ pub(crate) fn render_with_focus(
             hit_links,
             code_copy_buttons: Vec::new(),
             tool_pills: Vec::new(),
+            image_thumbnails: Vec::new(),
             viewport: RenderedViewport::default(),
             excluded_rects: Vec::new(),
             image_requests: Vec::new(),
@@ -339,6 +358,14 @@ pub(crate) fn render_with_focus(
     let image_requests =
         collect_visible_image_requests(state, &built.attachment_rows, start_idx, end_idx, protocol);
 
+    let image_thumbnails = collect_visible_thumbnail_hits(
+        &built.thumbnail_cards,
+        inner,
+        start_idx,
+        end_idx,
+        occluding_rects,
+    );
+
     let streaming_rail = match (rail_first_y, rail_last_y) {
         (Some(top), Some(bottom)) => Some(Rect::new(
             inner.x,
@@ -355,6 +382,7 @@ pub(crate) fn render_with_focus(
         hit_links,
         code_copy_buttons,
         tool_pills,
+        image_thumbnails,
         viewport,
         excluded_rects,
         image_requests,
@@ -436,6 +464,44 @@ fn render_visible_images(
     excluded_rects
 }
 
+fn collect_visible_thumbnail_hits(
+    cards: &[ThumbnailCardPlacement],
+    inner: Rect,
+    start_idx: usize,
+    end_idx: usize,
+    occluding_rects: &[Rect],
+) -> Vec<ImageThumbnailHit> {
+    let mut hits = Vec::new();
+    for card in cards {
+        let row_end = card.row_start.saturating_add(card.row_count);
+        if row_end <= start_idx || card.row_start >= end_idx {
+            continue;
+        }
+        let vis_top = card.row_start.max(start_idx);
+        let vis_bot = row_end.min(end_idx);
+        let vis_h = u16::try_from(vis_bot.saturating_sub(vis_top)).unwrap_or(0);
+        let vis_w = card.width.min(inner.width.saturating_sub(card.x_offset));
+        if vis_h == 0 || vis_w == 0 {
+            continue;
+        }
+        let screen_x = inner.x.saturating_add(card.x_offset);
+        let screen_y = inner
+            .y
+            .saturating_add(u16::try_from(vis_top.saturating_sub(start_idx)).unwrap_or(0));
+        let rect = Rect::new(screen_x, screen_y, vis_w, vis_h);
+        if occluding_rects.iter().any(|occ| occ.intersects(rect)) {
+            continue;
+        }
+        hits.push(ImageThumbnailHit {
+            rect,
+            file_id: card.file_id.clone(),
+            filename: card.filename.clone(),
+            size_bytes: card.size_bytes,
+        });
+    }
+    hits
+}
+
 fn collect_visible_image_requests(
     state: &AttachState,
     attachment_rows: &[AttachmentRow],
@@ -448,8 +514,8 @@ fn collect_visible_image_requests(
         return requests;
     }
     for att_row in attachment_rows {
-        if att_row.row_idx >= start_idx
-            && att_row.row_idx < end_idx
+        if att_row.row_end > start_idx
+            && att_row.row_start < end_idx
             && matches!(
                 state.image_cache.status(&att_row.file_id),
                 ImageStatus::Idle
@@ -640,10 +706,11 @@ fn build_transcript_rows(
     let reducer = state.active_reducer();
     let mut rows = Vec::new();
     let mut placements = Vec::new();
+    let mut thumbnail_cards = Vec::new();
     let mut attachment_rows = Vec::new();
     let max_cols = usize::from(width.max(8));
     let comfortable = state.density == UiDensity::Comfortable;
-    let turn_gap: usize = if comfortable && height >= 18 { 2 } else { 1 };
+    let turn_gap: usize = if comfortable && height >= 12 { 2 } else { 1 };
 
     if reducer.messages().is_empty()
         && reducer.assistant_previews().is_empty()
@@ -659,6 +726,7 @@ fn build_transcript_rows(
         return BuiltTranscript {
             rows,
             placements,
+            thumbnail_cards,
             attachment_rows,
         };
     }
@@ -678,22 +746,24 @@ fn build_transcript_rows(
     }
 
     let messages = reducer.messages();
+    let mut last_speaker: Option<SpeakerKind> = None;
     for (idx, msg) in messages.iter().enumerate() {
-        let prev_source = idx.checked_sub(1).map(|p| &messages[p].source);
         let next_source = messages.get(idx + 1).map(|n| &n.source);
         append_committed_message(
             &mut rows,
             &mut placements,
+            &mut thumbnail_cards,
             &mut attachment_rows,
             idx,
             msg,
-            prev_source,
+            &mut last_speaker,
             next_source,
             state,
             theme,
             width,
             max_cols,
             turn_gap,
+            comfortable,
             can_preview_images,
         );
     }
@@ -732,18 +802,21 @@ fn build_transcript_rows(
         .add_modifier(Modifier::BOLD);
 
     for preview in reducer.assistant_previews() {
-        rows.push(RenderedRow {
-            line: Line::from(vec![
-                Span::styled("▍ ", speaker_theme.effective_accent_style()),
-                Span::styled(format!("● {speaker_name}"), speaker_style),
-                Span::styled(" · streaming", theme.dim()),
-            ]),
-            is_streaming_rail: true,
-            links: Vec::new(),
-            extract_plain_links: false,
-            code_copy: None,
-            tool_pill_id: None,
-        });
+        if last_speaker != Some(SpeakerKind::Assistant) {
+            rows.push(RenderedRow {
+                line: Line::from(vec![
+                    Span::styled("▍ ", speaker_theme.effective_accent_style()),
+                    Span::styled(format!("● {speaker_name}"), speaker_style),
+                    Span::styled(" · streaming", theme.dim()),
+                ]),
+                is_streaming_rail: true,
+                links: Vec::new(),
+                extract_plain_links: false,
+                code_copy: None,
+                tool_pill_id: None,
+            });
+            last_speaker = Some(SpeakerKind::Assistant);
+        }
         append_markdown_blocks(
             &mut rows,
             &preview.text,
@@ -751,12 +824,14 @@ fn build_transcript_rows(
             true,
             theme,
             width,
+            comfortable,
         );
     }
 
     BuiltTranscript {
         rows,
         placements,
+        thumbnail_cards,
         attachment_rows,
     }
 }
@@ -765,21 +840,25 @@ fn build_transcript_rows(
 fn append_committed_message(
     rows: &mut Vec<RenderedRow>,
     placements: &mut Vec<ImagePlacement>,
+    thumbnail_cards: &mut Vec<ThumbnailCardPlacement>,
     attachment_rows: &mut Vec<AttachmentRow>,
     msg_idx: usize,
     msg: &Message,
-    prev_source: Option<&MessageSource>,
+    last_speaker: &mut Option<SpeakerKind>,
     next_source: Option<&MessageSource>,
     state: &AttachState,
     theme: Theme,
     width: u16,
     max_cols: usize,
     turn_gap: usize,
+    comfortable: bool,
     can_preview_images: bool,
 ) {
     match &msg.source {
         MessageSource::User => {
-            if msg_idx > 0 && state.density == UiDensity::Comfortable && max_cols >= 16 {
+            if msg_idx > 0 && comfortable && max_cols >= 16 {
+                // Ensure exactly 1 blank row above the hairline divider and 1 blank row below.
+                normalize_trailing_blanks(rows, 1);
                 rows.push(plain_row(Line::from(Span::styled(
                     "─".repeat(max_cols),
                     theme.hairline(),
@@ -796,6 +875,7 @@ fn append_committed_message(
             append_attachments(
                 rows,
                 placements,
+                thumbnail_cards,
                 attachment_rows,
                 msg,
                 state,
@@ -805,9 +885,10 @@ fn append_committed_message(
                 can_preview_images,
             );
             push_blank_rows(rows, turn_gap);
+            *last_speaker = Some(SpeakerKind::User);
         }
         MessageSource::Assistant => {
-            if !matches!(prev_source, Some(MessageSource::Assistant)) {
+            if *last_speaker != Some(SpeakerKind::Assistant) {
                 let (speaker_name, speaker_rgb) = state.assistant_speaker();
                 let speaker_theme = theme.with_captain_tint(speaker_rgb);
                 let speaker_style = speaker_theme
@@ -821,10 +902,12 @@ fn append_committed_message(
                     theme,
                 )));
             }
-            append_markdown_blocks(rows, &msg.text, None, false, theme, width);
+            *last_speaker = Some(SpeakerKind::Assistant);
+            append_markdown_blocks(rows, &msg.text, None, false, theme, width, comfortable);
             append_attachments(
                 rows,
                 placements,
+                thumbnail_cards,
                 attachment_rows,
                 msg,
                 state,
@@ -833,7 +916,10 @@ fn append_committed_message(
                 max_cols,
                 can_preview_images,
             );
-            let gap = if matches!(next_source, Some(MessageSource::Tool)) {
+            let gap = if matches!(
+                next_source,
+                Some(MessageSource::Tool | MessageSource::Assistant)
+            ) {
                 1
             } else {
                 turn_gap
@@ -904,6 +990,7 @@ fn append_committed_message(
             append_attachments(
                 rows,
                 placements,
+                thumbnail_cards,
                 attachment_rows,
                 msg,
                 state,
@@ -926,6 +1013,7 @@ fn append_committed_message(
             append_attachments(
                 rows,
                 placements,
+                thumbnail_cards,
                 attachment_rows,
                 msg,
                 state,
@@ -935,6 +1023,7 @@ fn append_committed_message(
                 can_preview_images,
             );
             push_blank_rows(rows, turn_gap);
+            *last_speaker = Some(SpeakerKind::Unknown);
         }
     }
 }
@@ -1091,10 +1180,11 @@ fn append_user_bubble(
     rows.push(plain_row(Line::from(bot_spans)));
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn append_attachments(
     rows: &mut Vec<RenderedRow>,
     placements: &mut Vec<ImagePlacement>,
+    thumbnail_cards: &mut Vec<ThumbnailCardPlacement>,
     attachment_rows: &mut Vec<AttachmentRow>,
     msg: &Message,
     state: &AttachState,
@@ -1103,77 +1193,314 @@ fn append_attachments(
     max_cols: usize,
     can_preview_images: bool,
 ) {
+    if msg.attachments.is_empty() {
+        return;
+    }
+
+    let align_right = msg.source == MessageSource::User;
+    let mut gallery_images = Vec::new();
+    let mut chip_attachments = Vec::new();
+
     for att in &msg.attachments {
+        let is_img = is_supported_image_attachment(&att.file);
+        if is_img
+            && state.image_mode != ImageMode::Off
+            && !matches!(
+                state.image_cache.status(&att.file.file_id),
+                ImageStatus::TooLarge | ImageStatus::Failed(_)
+            )
+        {
+            gallery_images.push(att);
+        } else {
+            chip_attachments.push((att, is_img));
+        }
+    }
+
+    if !gallery_images.is_empty() {
+        if !align_right && !rows.is_empty() && !is_blank_row(rows.last()) {
+            rows.push(blank_row());
+        }
+
+        let card_w = THUMB_CARD_WIDTH.min(inner_width.max(12));
+        let card_w_usize = usize::from(card_w);
+        let gap_usize = usize::from(THUMB_GAP_X);
+        let per_row = ((max_cols + gap_usize) / (card_w_usize + gap_usize)).max(1);
+
+        for (chunk_idx, chunk) in gallery_images.chunks(per_row).enumerate() {
+            if chunk_idx > 0 {
+                rows.push(blank_row());
+            }
+            append_thumbnail_gallery_row(
+                rows,
+                placements,
+                thumbnail_cards,
+                attachment_rows,
+                chunk,
+                state,
+                theme,
+                card_w,
+                max_cols,
+                align_right,
+                can_preview_images,
+            );
+        }
+    }
+
+    for (att, is_img) in chip_attachments {
         let name = sanitize_single_line(&att.file.name);
         let mime = sanitize_single_line(&att.file.media_type);
         let size = format_bytes(att.file.size_bytes);
-        let is_img = is_supported_image_attachment(&att.file);
+        let suffix = if is_img {
+            match state.image_cache.status(&att.file.file_id) {
+                ImageStatus::TooLarge => " · preview skipped (>10 MiB)".to_owned(),
+                ImageStatus::Failed(reason) => {
+                    format!(" · preview unavailable: {}", sanitize_single_line(reason))
+                }
+                ImageStatus::Idle | ImageStatus::Loading | ImageStatus::Ready { .. } => {
+                    if state.image_mode == ImageMode::Off {
+                        " [images: off]".to_owned()
+                    } else {
+                        String::new()
+                    }
+                }
+            }
+        } else {
+            String::new()
+        };
+        let chip = format!("📎 {name} ({size}, {mime}){suffix}");
+        append_aligned_chip(rows, &chip, align_right, max_cols, theme);
+    }
+}
 
-        if !is_img {
-            let card = format!("  📎 {name} ({size}, {mime})");
-            rows.push(plain_row(Line::from(Span::styled(
-                clip(&card, max_cols),
-                theme.dim(),
-            ))));
-            continue;
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn append_thumbnail_gallery_row(
+    rows: &mut Vec<RenderedRow>,
+    placements: &mut Vec<ImagePlacement>,
+    thumbnail_cards: &mut Vec<ThumbnailCardPlacement>,
+    attachment_rows: &mut Vec<AttachmentRow>,
+    chunk: &[&capy_api::models::MessageAttachment],
+    state: &AttachState,
+    theme: Theme,
+    card_w: u16,
+    max_cols: usize,
+    align_right: bool,
+    can_preview_images: bool,
+) {
+    let card_w_usize = usize::from(card_w);
+    let inner_w = card_w.saturating_sub(2);
+    let inner_w_usize = usize::from(inner_w);
+    let gap_usize = usize::from(THUMB_GAP_X);
+    let row_total_w = chunk.len() * card_w_usize + chunk.len().saturating_sub(1) * gap_usize;
+    let start_x = if align_right {
+        max_cols.saturating_sub(row_total_w)
+    } else {
+        0
+    };
+    let lead_pad = " ".repeat(start_x);
+    let card_gap = " ".repeat(gap_usize);
+    let border_style = theme.hairline();
+    let caption_style = theme.dim();
+    let card_row_start = rows.len();
+    let card_rows = usize::from(THUMB_CARD_HEIGHT);
+
+    // Row 0: top rounded hairline borders.
+    let mut top_spans = Vec::new();
+    if start_x > 0 {
+        top_spans.push(Span::raw(lead_pad.clone()));
+    }
+    let horiz = "─".repeat(inner_w_usize);
+    for (idx, _) in chunk.iter().enumerate() {
+        if idx > 0 {
+            top_spans.push(Span::raw(card_gap.clone()));
         }
+        top_spans.push(Span::styled(format!("╭{horiz}╮"), border_style));
+    }
+    rows.push(plain_row(Line::from(top_spans)));
 
-        let card_row_idx = rows.len();
-        let status = state.image_cache.status(&att.file.file_id);
-        let suffix = match status {
+    // Rows 1..=4: 4-row preview interior (image cells rendered over this area when Ready).
+    for preview_row in 0..THUMB_PREVIEW_ROWS {
+        let mut mid_spans = Vec::new();
+        if start_x > 0 {
+            mid_spans.push(Span::raw(lead_pad.clone()));
+        }
+        for (idx, att) in chunk.iter().enumerate() {
+            if idx > 0 {
+                mid_spans.push(Span::raw(card_gap.clone()));
+            }
+            mid_spans.push(Span::styled("│", border_style));
+            let status = state.image_cache.status(&att.file.file_id);
+            let show_loading =
+                preview_row == 1 && matches!(status, ImageStatus::Idle | ImageStatus::Loading);
+            if show_loading {
+                let label = clip("loading…", inner_w_usize);
+                let label_w = display_width(&label);
+                let left = inner_w_usize.saturating_sub(label_w) / 2;
+                let right = inner_w_usize.saturating_sub(label_w + left);
+                if left > 0 {
+                    mid_spans.push(Span::raw(" ".repeat(left)));
+                }
+                mid_spans.push(Span::styled(label, caption_style));
+                if right > 0 {
+                    mid_spans.push(Span::raw(" ".repeat(right)));
+                }
+            } else {
+                mid_spans.push(Span::raw(" ".repeat(inner_w_usize)));
+            }
+            mid_spans.push(Span::styled("│", border_style));
+        }
+        rows.push(plain_row(Line::from(mid_spans)));
+    }
+
+    // Row 5: 1-line clipped caption footer (image.png · 330KB).
+    let mut cap_spans = Vec::new();
+    if start_x > 0 {
+        cap_spans.push(Span::raw(lead_pad.clone()));
+    }
+    let cap_budget = inner_w_usize.saturating_sub(2).max(1);
+    for (idx, att) in chunk.iter().enumerate() {
+        if idx > 0 {
+            cap_spans.push(Span::raw(card_gap.clone()));
+        }
+        let caption = format_thumbnail_caption(&att.file.name, att.file.size_bytes, cap_budget);
+        let cap_w = display_width(&caption);
+        let pad_right = inner_w_usize.saturating_sub(1 + cap_w);
+        cap_spans.push(Span::styled("│", border_style));
+        cap_spans.push(Span::raw(" "));
+        cap_spans.push(Span::styled(caption, caption_style));
+        if pad_right > 0 {
+            cap_spans.push(Span::raw(" ".repeat(pad_right)));
+        }
+        cap_spans.push(Span::styled("│", border_style));
+    }
+    rows.push(plain_row(Line::from(cap_spans)));
+
+    // Row 6: bottom rounded hairline borders.
+    let mut bot_spans = Vec::new();
+    if start_x > 0 {
+        bot_spans.push(Span::raw(lead_pad));
+    }
+    for (idx, _) in chunk.iter().enumerate() {
+        if idx > 0 {
+            bot_spans.push(Span::raw(card_gap.clone()));
+        }
+        bot_spans.push(Span::styled(format!("╰{horiz}╯"), border_style));
+    }
+    rows.push(plain_row(Line::from(bot_spans)));
+
+    // Record clickable hit boxes, lazy download requests, and fitted image placements.
+    for (idx, att) in chunk.iter().enumerate() {
+        let card_x = u16::try_from(start_x + idx * (card_w_usize + gap_usize)).unwrap_or(0);
+        let size_u64 = if att.file.size_bytes.is_finite() && att.file.size_bytes > 0.0 {
+            att.file.size_bytes.round() as u64
+        } else {
+            0
+        };
+        let filename = sanitize_single_line(&att.file.name);
+        thumbnail_cards.push(ThumbnailCardPlacement {
+            row_start: card_row_start,
+            row_count: card_rows,
+            x_offset: card_x,
+            width: card_w,
+            file_id: att.file.file_id.clone(),
+            filename,
+            size_bytes: size_u64,
+        });
+
+        match state.image_cache.status(&att.file.file_id) {
             ImageStatus::Idle => {
                 attachment_rows.push(AttachmentRow {
                     file_id: att.file.file_id.clone(),
                     size_bytes: att.file.size_bytes,
-                    row_idx: card_row_idx,
+                    row_start: card_row_start,
+                    row_end: card_row_start + card_rows,
                 });
-                if state.image_mode == ImageMode::Off {
-                    " [images: off]".to_owned()
-                } else {
-                    String::new()
+            }
+            ImageStatus::Ready { .. } if can_preview_images && inner_w > 0 => {
+                if let Some(fitted) = state.image_cache.fitted_cell_size(
+                    &att.file.file_id,
+                    inner_w,
+                    THUMB_PREVIEW_ROWS,
+                    state.image_config.font_size,
+                ) {
+                    let pad_x = inner_w.saturating_sub(fitted.width) / 2;
+                    let pad_y = THUMB_PREVIEW_ROWS.saturating_sub(fitted.height) / 2;
+                    placements.push(ImagePlacement {
+                        file_id: att.file.file_id.clone(),
+                        row_start: card_row_start + 1 + usize::from(pad_y),
+                        size: fitted,
+                        x_offset: card_x.saturating_add(1).saturating_add(pad_x),
+                    });
                 }
             }
-            ImageStatus::Loading => " · loading preview…".to_owned(),
-            ImageStatus::TooLarge => " · preview skipped (>10 MiB)".to_owned(),
-            ImageStatus::Failed(reason) => {
-                format!(" · preview unavailable: {}", sanitize_single_line(reason))
-            }
-            ImageStatus::Ready { .. } => {
-                if state.image_mode == ImageMode::Off {
-                    " [images: off]".to_owned()
-                } else {
-                    String::new()
-                }
-            }
-        };
-
-        let card = format!("  📎 {name} ({size}, {mime}){suffix}");
-        rows.push(plain_row(Line::from(Span::styled(
-            clip(&card, max_cols),
-            theme.dim(),
-        ))));
-
-        if can_preview_images
-            && matches!(status, ImageStatus::Ready { .. })
-            && let Some(img_size) = state.image_cache.preview_cell_size(
-                &att.file.file_id,
-                inner_width.saturating_sub(2),
-                MAX_IMAGE_ROWS,
-                state.image_config.font_size,
-            )
-        {
-            let row_start = rows.len();
-            for _ in 0..img_size.height {
-                rows.push(blank_row());
-            }
-            placements.push(ImagePlacement {
-                file_id: att.file.file_id.clone(),
-                row_start,
-                size: img_size,
-                x_offset: 2,
-            });
+            ImageStatus::Ready { .. }
+            | ImageStatus::Loading
+            | ImageStatus::TooLarge
+            | ImageStatus::Failed(_) => {}
         }
     }
+}
+
+fn format_thumbnail_caption(raw_name: &str, size_bytes: f64, budget: usize) -> String {
+    let name = sanitize_single_line(raw_name);
+    let size = format_bytes(size_bytes).replace(' ', "");
+    let sep = " · ";
+    let suffix = format!("{sep}{size}");
+    let suffix_w = display_width(&suffix);
+    if budget > suffix_w + 3 {
+        let name_budget = budget - suffix_w;
+        format!("{}{}", clip_display(&name, name_budget), suffix)
+    } else {
+        clip_display(&name, budget)
+    }
+}
+
+fn clip_display(s: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if display_width(s) <= max_width {
+        return s.to_owned();
+    }
+    if max_width == 1 {
+        return "…".to_owned();
+    }
+    let mut out = String::new();
+    let mut acc = 0usize;
+    for ch in s.chars() {
+        let cw = char_display_width(ch);
+        if acc + cw + 1 > max_width {
+            break;
+        }
+        out.push(ch);
+        acc += cw;
+    }
+    out.push('…');
+    out
+}
+
+fn append_aligned_chip(
+    rows: &mut Vec<RenderedRow>,
+    text: &str,
+    align_right: bool,
+    max_cols: usize,
+    theme: Theme,
+) {
+    let clipped = clip_display(text, max_cols);
+    let used = display_width(&clipped);
+    let mut spans = Vec::new();
+    if align_right {
+        let pad = max_cols.saturating_sub(used);
+        if pad > 0 {
+            spans.push(Span::raw(" ".repeat(pad)));
+        }
+    }
+    spans.push(Span::styled(clipped, theme.dim()));
+    rows.push(plain_row(Line::from(spans)));
 }
 
 /// Renders Markdown prose + syntax-highlighted fenced code cards, with an optional left rail
@@ -1185,6 +1512,7 @@ fn append_markdown_blocks(
     is_streaming_rail: bool,
     theme: Theme,
     width: u16,
+    comfortable: bool,
 ) {
     let clean = sanitize_multiline(raw);
     let rail_cols = rail.map_or(0, |(r, _)| u16::try_from(r.chars().count()).unwrap_or(2));
@@ -1218,7 +1546,8 @@ fn append_markdown_blocks(
         }
         match block {
             MarkdownBlock::Prose(prose) => {
-                let prose_lines = render_prose_segment_with_links(&prose, theme, content_width);
+                let prose_lines =
+                    render_prose_segment_with_links(&prose, theme, content_width, comfortable);
                 for (line, row_links) in prose_lines {
                     push_prefixed_line(rows, line, row_links, None, rail, is_streaming_rail);
                 }
@@ -1270,24 +1599,119 @@ fn push_prefixed_line(
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MdLineKind {
+    Empty,
+    Heading,
+    ListItem,
+    Blockquote,
+    Rule,
+    Prose,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ContinuationPrefix {
+    None,
+    Spaces(usize),
+    Quote(Style),
+}
+
+fn classify_markdown_line(
+    cells: &[(char, Style, Option<usize>)],
+    theme: Theme,
+) -> (MdLineKind, ContinuationPrefix) {
+    let plain: String = cells.iter().map(|&(ch, _, _)| ch).collect();
+    let trimmed = plain.trim();
+    if trimmed.is_empty() {
+        return (MdLineKind::Empty, ContinuationPrefix::None);
+    }
+    if trimmed.chars().all(|c| c == '─') && trimmed.chars().count() >= 3 {
+        return (MdLineKind::Rule, ContinuationPrefix::None);
+    }
+    if trimmed.starts_with('#') {
+        return (MdLineKind::Heading, ContinuationPrefix::None);
+    }
+    if trimmed.starts_with('▎') {
+        return (
+            MdLineKind::Blockquote,
+            ContinuationPrefix::Quote(theme.accent_style()),
+        );
+    }
+    let leading_spaces = plain.chars().take_while(|&c| c == ' ').count();
+    let rest = &plain[leading_spaces..];
+    if rest.starts_with("• ") {
+        return (
+            MdLineKind::ListItem,
+            ContinuationPrefix::Spaces(leading_spaces + 2),
+        );
+    }
+    let digit_count = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if digit_count > 0 && rest[digit_count..].starts_with(". ") {
+        return (
+            MdLineKind::ListItem,
+            ContinuationPrefix::Spaces(leading_spaces + digit_count + 2),
+        );
+    }
+    (MdLineKind::Prose, ContinuationPrefix::None)
+}
+
 fn render_prose_segment_with_links(
     prose: &str,
     theme: Theme,
     content_width: u16,
+    comfortable: bool,
 ) -> Vec<(Line<'static>, Vec<RowLink>)> {
     let (transformed, urls) = preprocess_prose_links(prose);
     let opts = Options::new(theme.markdown_style_sheet()).table_width(content_width);
     let md_text = from_str_with_options(&transformed, &opts);
     let max_content = usize::from(content_width);
 
-    let mut out = Vec::new();
+    let mut out: Vec<(Line<'static>, Vec<RowLink>)> = Vec::new();
     let mut url_cursor = 0usize;
     let mut active_link: Option<usize> = None;
+    let mut prev_kind: Option<MdLineKind> = None;
+    let mut prev_wrapped_rows: usize = 0;
 
     for line in md_text.lines {
         let polished = polish_markdown_line(line, max_content, theme);
         let cells = decode_line_cells(&polished, theme, &urls, &mut url_cursor, &mut active_link);
-        out.extend(wrap_styled_cells(&cells, max_content, &urls));
+        let (kind, cont_prefix) = classify_markdown_line(&cells, theme);
+        let wrapped = wrap_styled_cells(&cells, max_content, &urls, cont_prefix);
+
+        let last_is_blank = out.last().is_some_and(|(l, _)| l.spans.is_empty());
+        if comfortable && kind != MdLineKind::Empty && !out.is_empty() && !last_is_blank {
+            let block_transition = matches!(
+                (prev_kind, kind),
+                (Some(MdLineKind::Heading | MdLineKind::Rule), _)
+                    | (Some(_), MdLineKind::Heading | MdLineKind::Rule)
+                    | (
+                        Some(MdLineKind::Prose),
+                        MdLineKind::ListItem | MdLineKind::Blockquote
+                    )
+                    | (
+                        Some(MdLineKind::ListItem | MdLineKind::Blockquote),
+                        MdLineKind::Prose
+                    )
+                    | (Some(MdLineKind::ListItem), MdLineKind::Blockquote)
+                    | (Some(MdLineKind::Blockquote), MdLineKind::ListItem)
+            );
+            let wrapped_list_gap = prev_kind == Some(MdLineKind::ListItem)
+                && kind == MdLineKind::ListItem
+                && (prev_wrapped_rows > 1 || wrapped.len() > 1);
+            if block_transition || wrapped_list_gap {
+                out.push((Line::default(), Vec::new()));
+            }
+        }
+
+        let wrapped_count = wrapped.len();
+        out.extend(wrapped);
+        if kind == MdLineKind::Empty {
+            prev_kind = None;
+            prev_wrapped_rows = 0;
+        } else {
+            prev_kind = Some(kind);
+            prev_wrapped_rows = wrapped_count;
+        }
     }
     out
 }
@@ -1393,12 +1817,14 @@ fn append_plain_wrapped(
     }
 }
 
-/// Word-aware styled line wrapper that preserves per-character link provenance
-/// and emits exact cell-width `RowLink` coordinates for every wrapped segment.
+/// Word-aware styled line wrapper that preserves per-character link provenance,
+/// applies clean hanging indents on wrapped list items & blockquotes, and emits
+/// exact cell-width `RowLink` coordinates for every wrapped segment.
 fn wrap_styled_cells(
     cells: &[(char, Style, Option<usize>)],
     max_cols: usize,
     urls: &[String],
+    cont_prefix: ContinuationPrefix,
 ) -> Vec<(Line<'static>, Vec<RowLink>)> {
     if cells.is_empty() {
         return vec![(Line::default(), Vec::new())];
@@ -1413,48 +1839,66 @@ fn wrap_styled_cells(
         return vec![cells_to_line_with_links(cells, &widths, urls)];
     }
 
+    let cont_w = match cont_prefix {
+        ContinuationPrefix::None => 0,
+        ContinuationPrefix::Spaces(n) => n.min(max_cols.saturating_sub(8)),
+        ContinuationPrefix::Quote(_) => 2.min(max_cols.saturating_sub(8)),
+    };
+
     let mut out = Vec::new();
     let mut start = 0usize;
+    let mut is_continuation = false;
     while start < cells.len() {
+        let line_budget = if is_continuation {
+            max_cols.saturating_sub(cont_w).max(4)
+        } else {
+            max_cols
+        };
         let mut acc_w = 0usize;
         let mut hard_end = start;
         while hard_end < cells.len() {
             let cw = widths[hard_end];
-            if acc_w + cw > max_cols && hard_end > start {
+            if acc_w + cw > line_budget && hard_end > start {
                 break;
             }
             acc_w += cw;
             hard_end += 1;
         }
-        if hard_end >= cells.len() {
-            out.push(cells_to_line_with_links(
-                &cells[start..],
-                &widths[start..],
-                urls,
-            ));
-            break;
-        }
 
-        let split_at = (start..hard_end)
-            .rev()
-            .find(|&idx| cells[idx].0.is_whitespace())
-            .filter(|&idx| idx > start);
-
-        if let Some(ws_idx) = split_at {
-            out.push(cells_to_line_with_links(
-                &cells[start..ws_idx],
-                &widths[start..ws_idx],
-                urls,
-            ));
-            start = ws_idx + 1;
+        let (slice_end, next_start) = if hard_end >= cells.len() {
+            (cells.len(), cells.len())
         } else {
-            out.push(cells_to_line_with_links(
-                &cells[start..hard_end],
-                &widths[start..hard_end],
-                urls,
-            ));
-            start = hard_end;
+            let split_at = (start..hard_end)
+                .rev()
+                .find(|&idx| cells[idx].0.is_whitespace())
+                .filter(|&idx| idx > start);
+            if let Some(ws_idx) = split_at {
+                (ws_idx, ws_idx + 1)
+            } else {
+                (hard_end, hard_end)
+            }
+        };
+
+        let (mut line, mut row_links) =
+            cells_to_line_with_links(&cells[start..slice_end], &widths[start..slice_end], urls);
+        if is_continuation && cont_w > 0 {
+            let prefix_span = match cont_prefix {
+                ContinuationPrefix::Spaces(_) => Span::raw(" ".repeat(cont_w)),
+                ContinuationPrefix::Quote(st) => Span::styled("▎ ", st),
+                ContinuationPrefix::None => Span::raw(String::new()),
+            };
+            let shift = u16::try_from(cont_w).unwrap_or(0);
+            for rl in &mut row_links {
+                rl.col_offset = rl.col_offset.saturating_add(shift);
+            }
+            let mut spans = Vec::with_capacity(line.spans.len() + 1);
+            spans.push(prefix_span);
+            spans.extend(line.spans);
+            line = Line::from(spans);
         }
+        out.push((line, row_links));
+        start = next_start;
+        is_continuation = true;
     }
 
     if out.is_empty() {
@@ -1582,7 +2026,7 @@ pub(crate) fn render_markdown_lines(raw: &str, theme: Theme, width: u16) -> Vec<
         match block {
             MarkdownBlock::Prose(prose) => {
                 out.extend(
-                    render_prose_segment_with_links(&prose, theme, content_width)
+                    render_prose_segment_with_links(&prose, theme, content_width, true)
                         .into_iter()
                         .map(|(line, _)| line),
                 );
@@ -1650,6 +2094,32 @@ fn linkable_plain_row(line: Line<'static>) -> RenderedRow {
 
 fn blank_row() -> RenderedRow {
     plain_row(Line::default())
+}
+
+fn is_blank_row(row: Option<&RenderedRow>) -> bool {
+    row.is_some_and(|r| r.line.spans.is_empty())
+}
+
+fn normalize_trailing_blanks(rows: &mut Vec<RenderedRow>, desired: usize) {
+    while rows.len() > desired && is_blank_row(rows.last()) {
+        let trailing = rows
+            .iter()
+            .rev()
+            .take_while(|r| r.line.spans.is_empty())
+            .count();
+        if trailing <= desired {
+            break;
+        }
+        rows.pop();
+    }
+    let trailing = rows
+        .iter()
+        .rev()
+        .take_while(|r| r.line.spans.is_empty())
+        .count();
+    for _ in trailing..desired {
+        rows.push(blank_row());
+    }
 }
 
 fn push_blank_rows(rows: &mut Vec<RenderedRow>, count: usize) {

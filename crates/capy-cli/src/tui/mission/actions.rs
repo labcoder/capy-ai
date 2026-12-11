@@ -17,6 +17,7 @@ use crate::tui::mission::state::{
     MissionEffect, MissionState, NarrowPane, forward_attach, map_attach_effects, sync_chat_focus,
 };
 use crate::tui::mission::tree::TreeRow;
+use crate::tui::modal::step_lightbox_index;
 use crate::tui::slash::SlashCommand;
 use crate::tui::state::{
     AttachAction, AttachEffect, AttachState, apply_delivery_arg, apply_density_arg,
@@ -41,7 +42,7 @@ pub(crate) fn apply_paste(state: &mut MissionState, raw: String) {
             }
             return;
         }
-        Some(MissionModal::Help) => return,
+        Some(MissionModal::Help | MissionModal::ImageLightbox { .. }) => return,
         None => {}
     }
 
@@ -73,6 +74,17 @@ pub(crate) fn apply_mouse(
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
             if state.modal.is_some() {
+                if let Some(MissionModal::ImageLightbox { attachments, index }) = &mut state.modal {
+                    if rect_contains(state.layout.lightbox_prev, col, row) {
+                        step_lightbox_index(index, attachments.len(), -1);
+                    } else if rect_contains(state.layout.lightbox_next, col, row) {
+                        step_lightbox_index(index, attachments.len(), 1);
+                    } else if !rect_contains(state.layout.modal_area, col, row) {
+                        state.close_modal(effects);
+                    }
+                    state.dirty = true;
+                    return;
+                }
                 if let Some(&(_, item_idx)) = state
                     .layout
                     .modal_rows
@@ -215,6 +227,15 @@ pub(crate) fn apply_mouse(
                             return;
                         }
                         if rect_contains(chat.layout.transcript_area, col, row) {
+                            if let Some((attachments, index)) = chat.hit_image_thumbnail(col, row) {
+                                chat.selection = None;
+                                state.open_modal(
+                                    MissionModal::ImageLightbox { attachments, index },
+                                    effects,
+                                );
+                                state.dirty = true;
+                                return;
+                            }
                             let mut attach_effects = Vec::new();
                             if chat.handle_transcript_mouse(mouse, &mut attach_effects) {
                                 if let Some(toast) = chat.status_toast.take() {
