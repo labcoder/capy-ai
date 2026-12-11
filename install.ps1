@@ -84,9 +84,10 @@ try {
         throw "SHA256SUMS.txt does not contain a valid SHA-256 entry for $Archive."
     }
 
-    if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {
+    $ActualHash = $null
+    try {
         $ActualHash = (Get-FileHash -Path $ArchivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    } else {
+    } catch {
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try {
             $stream = [System.IO.File]::OpenRead($ArchivePath)
@@ -103,9 +104,9 @@ try {
         throw "SHA-256 checksum mismatch for $Archive (expected $ExpectedHash, got $ActualHash). Aborting install."
     }
 
-    if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
+    try {
         Expand-Archive -Path $ArchivePath -DestinationPath $ExtractDir -Force
-    } else {
+    } catch {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         if (Test-Path -Path $ExtractDir) {
             Remove-Item -Path $ExtractDir -Recurse -Force
