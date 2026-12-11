@@ -40,7 +40,8 @@ capy reviews show owner/repo#10 # inspect PR review findings
 capy usage balance              # check spendable USD credit balance
 capy send <THREAD_ID> "Ship it" # message a thread
 capy tail <THREAD_ID>           # stream live events over SSE
-capy tui                        # full-screen Mission Control (Captains, crew tree, inbox)
+capy                            # launches full-screen Mission Control on an interactive TTY
+capy tui                        # explicit Mission Control launch (supports --project, --view, …)
 capy attach <THREAD_ID>         # live pane: transcript, subagents, composer
 ```
 

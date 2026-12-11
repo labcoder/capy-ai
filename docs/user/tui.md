@@ -16,9 +16,10 @@ without entering raw mode.
 
 ---
 
-## Launch: `capy tui` (Mission Control)
+## Launch: `capy` / `capy tui` (Mission Control)
 
 ```sh
+capy                # launches `capy tui` on an interactive TTY (prints help in pipes / --json)
 capy tui [OPTIONS]
 ```
 
@@ -237,9 +238,11 @@ syntax-highlighted code cards (including `markdown`/`md` highlighting and a
 clickable `⧉ Copy` header button). In `capy tui`, visible Captains lazily
 render 2×1 mini avatar thumbnails in the sidebar when `avatar.image` is set.
 
-- **`comfortable` *(default)*:** generous breathing room, responsive sidebar
-  width (`28`/`32`/`36` cols), and a responsive chat measure up to 128 columns
-  that centers cleanly on wide windows (`> 136` cols).
+- **`comfortable` *(default)*:** full-width responsive chat layout (subtle
+  2–3 col horizontal padding with no wasted centered margins), generous
+  vertical breathing room between paragraphs, wrapped bullet items, and turns,
+  deduplicated consecutive Captain/Assistant speaker headers across tool-call
+  runs, and a responsive sidebar width (`28`/`32`/`36` cols).
 - **`compact`:** tighter 1-row spacing and full-width utilization with 1-col
   margins. Pass `--compact`, persist `[ui] density = "compact"` via
   `capy config set ui.density compact`, or switch live from the Command
@@ -283,16 +286,28 @@ Below 80 columns (tested down to `40x14`), both TUIs adapt automatically:
 - Terminal focus-out (`CSI ?1004`) pauses all `tachyonfx` motion and snapshot
   refresh timers, idling at **0 FPS** to preserve battery.
 
-## Inline image previews
+## Inline image thumbnail gallery & click-to-open Lightbox
 
 Both `capy attach` and `capy tui` recognize `image/png`, `image/jpeg`,
 `image/gif`, and `image/webp` attachments (by MIME type or filename
-extension) and render bounded previews (up to 12 rows tall) inline beneath the
-attachment card:
+extension) and render them as uniform compact framed thumbnail cards (`22×7`
+cells: rounded hairline frame, 4-row aspect-preserving preview, and 1-line
+clipped `name · size` caption) packed side-by-side into neat horizontal rows:
 
+- **Owner alignment:** attachments on your messages align flush-right beneath
+  the `You` bubble; attachments on Captain / Assistant / tool messages align
+  flush-left.
+- **Click-to-open Lightbox:** click any image thumbnail card in `capy attach`
+  or `capy tui` to open the centered full-screen Image Lightbox (~86% of the
+  viewport, hiding background Kitty previews cleanly). Flip between images
+  with `←` / `→`, `h` / `l`, mouse wheel, or clicking `< Prev` / `Next >`;
+  press `o` to open the thread in your browser, or `Esc`, `q`, or click
+  outside the frame to close.
 - **Lazy & bounded:** only visible attachments in the active thread are fetched
   via presigned URLs (without `Authorization`), capped at **10 MiB** per file,
-  decoded off the UI thread, and retained in a **16-entry LRU cache**.
+  decoded off the UI thread, and retained in a **16-entry LRU cache** with
+  process-wide unique Kitty Graphics image IDs (so chat images, sidebar
+  avatars, Digest avatars, and the Lightbox never collide).
 - **Protocol selection:** `--images auto` (or `CAPY_IMAGES=auto`) uses Kitty
   Graphics (`U=1` Unicode placeholders) on Kitty, Ghostty, and Rex when
   `--no-osc` is inactive and viewport width is `>= 60` columns, and falls
