@@ -1350,7 +1350,7 @@ pub(crate) fn apply_splash_arg(
         }
         Some(val) if val.eq_ignore_ascii_case("on") || val.eq_ignore_ascii_case("true") => {
             splash.trigger();
-            *toast = Some("Splash enabled".to_owned());
+            *toast = Some("Screensaver active".to_owned());
         }
         Some(val) if val.eq_ignore_ascii_case("off") || val.eq_ignore_ascii_case("false") => {
             splash.dismiss();

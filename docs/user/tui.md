@@ -178,7 +178,7 @@ When the chat composer is focused and its single-line input starts with `/`, a f
 | --- | --- |
 | `/model [query]` | Open Model Picker (pre-filtered when `query` is provided) |
 | `/theme [auto\|capy-warm\|catppuccin\|tokyo-night\|charm-rose\|mono]` | Cycle or set color theme preset live |
-| `/splash [on\|off]` | Bring up the Capy 8x8 Bayer Braille splash (or enable/disable) |
+| `/splash [on\|off]` | Open the indefinite Capy screensaver (or enable/disable) |
 | `/compact` | Toggle `comfortable` / `compact` UI density |
 | `/density [comfortable\|compact]` | Set or toggle UI density |
 | `/images [auto\|kitty\|halfblocks\|dither\|off]` | Cycle or set inline image mode |
@@ -211,12 +211,17 @@ Unless `--no-mouse` (or `Alt+X`) releases SGR mouse capture for native copy:
 - **Captain accent override:** when viewing a Captain with a hex
   `avatar.background`, its header badge and active indicator softly tint with
   that Captain's color (automatically disabled under `mono` or `--no-color`).
-- **8x8 Bayer Braille splash & empty-state backdrop:** `capy tui` displays a
-  brief (~650ms, instant-dismiss on any key or click) Bayer-dithered welcome
-  splash on interactive TTY startup (disable via `--no-splash`,
-  `CAPY_NO_SPLASH=1`, or `capy config set ui.splash false`; replay anytime
-  with `/splash`), and renders a calm `<= 8 fps` breathing Braille fabric
-  behind empty states (frozen static under `--reduced-motion` or focus-out).
+- **8x8 Bayer Braille splash, screensaver & empty-state backdrop:** `capy tui`
+  displays a brief (~800ms, instant-dismiss on any key or click) Bayer-dithered
+  welcome splash on interactive TTY startup (disable via `--no-splash`,
+  `CAPY_NO_SPLASH=1`, or `capy config set ui.splash false`). Triggering
+  `/splash` or Command Palette (**Bring up Capy splash**) in either `capy tui`
+  or `capy attach` opens **indefinite interactive screensaver mode** with the
+  Braille Capy logo and drifting multi-color splashes over the stationary 8x8
+  Bayer fabric until you press any key or click (pausing on focus-out and
+  freezing under `--reduced-motion`, strictly colorless under `mono` or
+  `--no-color`). Empty states keep a calmer single-ink `<= 8 fps` breathing
+  Braille fabric behind chat and inbox.
 - **Dithered image fallback (`--images dither`):** renders inline images and
   Captain avatar URLs using 5-level hue-preserving 8x8 Bayer Braille dithering
   when Kitty Graphics are unavailable or `dither` mode is chosen.

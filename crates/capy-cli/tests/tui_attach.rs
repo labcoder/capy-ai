@@ -2096,7 +2096,19 @@ fn slash_theme_and_splash_update_attach_state_live() {
     })
     .expect("draw attach splash");
     let screen = buffer_to_string(term.backend().buffer());
-    assert!(screen.contains("capy") && screen.contains("catppuccin"));
+    assert!(screen.contains("capy screensaver") && screen.contains("catppuccin"));
+    assert_eq!(
+        state.splash.mode,
+        capy_ai::tui::dither::SplashMode::Screensaver
+    );
+    assert!(!state.splash.advance(3_600_000, false));
+    for _ in 0..20 {
+        let _ = reduce(&mut state, AttachAction::Tick);
+    }
+    assert!(
+        state.splash.active,
+        "attach screensaver must not auto-dismiss"
+    );
 
     let _ = reduce(
         &mut state,

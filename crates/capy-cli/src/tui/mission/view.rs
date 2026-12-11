@@ -65,7 +65,13 @@ pub fn render(
     }
 
     if state.splash.active {
-        crate::tui::dither::render_splash(frame, area, state.splash.phase, theme);
+        crate::tui::dither::render_splash(
+            frame,
+            area,
+            state.splash.phase,
+            state.splash.mode,
+            theme,
+        );
         return regions;
     }
 

@@ -27,17 +27,9 @@ pub const CAPY_THREADS_URL: &str = "https://capy.ai/threads";
 /// Minimum spare vertical rows below the tree required before showing the lower-left Capy mascot.
 pub const CAPY_MASCOT_MIN_SPARE_ROWS: usize = 7;
 
-const CAPY_MASCOT_WIDTH: u16 = 14;
-const CAPY_MASCOT_HEIGHT: u16 = 6; // 5 Braille rows + 1 capy.ai micro-caption row
+use crate::tui::dither::{CAPY_MASCOT_BRAILLE, CAPY_MASCOT_WIDTH};
 
-/// Compact 14x5 Braille Capybara head mascot derived from the official Capy logo.
-const CAPY_MASCOT_BRAILLE: [&str; 5] = [
-    "⠀⠀⠀⠀⣀⡤⢚⣩⡙⠦⠤⠤⣄⡀",
-    "⠀⡠⢞⣩⣴⣶⣿⣿⣿⣿⣾⡗⠀⣿",
-    "⡾⢡⣏⡛⠿⠟⣿⣴⣶⣾⣿⡟⠀⣿",
-    "⠻⣌⠿⣇⣾⣿⣿⣿⡿⠟⠋⢀⡴⠃",
-    "⠀⠈⠓⠦⢭⣍⣉⣠⠤⠴⠚⠉⠀⠀",
-];
+const CAPY_MASCOT_HEIGHT: u16 = 6; // 5 Braille rows + 1 capy.ai micro-caption row
 
 /// Attention and crew counts for one Captain row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

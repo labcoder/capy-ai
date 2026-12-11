@@ -1765,16 +1765,71 @@ fn splash_dismisses_on_any_key_or_click_and_slash_theme_splash_work() {
     let _ = reduce(&mut state, MissionAction::Mouse(mouse_click(10, 10)));
     assert!(!state.splash.active);
 
-    // Trigger /splash again and verify Tick auto-dismisses at >= SPLASH_DURATION_MS.
-    state.trigger_splash();
-    assert!(state.splash.active);
+    // Startup splash expires automatically at >= SPLASH_DURATION_MS via Tick.
+    state.splash = capy_ai::tui::dither::SplashState::new(true);
+    assert_eq!(state.splash.mode, capy_ai::tui::dither::SplashMode::Startup);
     let ticks = (SPLASH_DURATION_MS / 125) + 1;
     for _ in 0..ticks {
         let _ = reduce(&mut state, MissionAction::Tick);
     }
     assert!(!state.splash.active);
 
+    // /splash and Command Palette ("Bring up Capy splash") open indefinite Screensaver mode
+    // that never expires even after 1 hour and only dismisses on keypress or click.
+    state.trigger_splash();
+    assert!(state.splash.active);
+    assert_eq!(
+        state.splash.mode,
+        capy_ai::tui::dither::SplashMode::Screensaver
+    );
+    let (saver_screen, _) = render_text(&mut state, 100, 24);
+    assert!(saver_screen.contains("capy screensaver"), "{saver_screen}");
+    assert!(!state.splash.advance(3_600_000, false));
+    for _ in 0..20 {
+        let _ = reduce(&mut state, MissionAction::Tick);
+    }
+    assert!(
+        state.splash.active,
+        "screensaver must stay active indefinitely until user input"
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    assert!(!state.splash.active);
+
+    // Exit composer, then open Command Palette ("Bring up Capy splash") -> Screensaver mode.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char(':'), KeyModifiers::NONE)),
+    );
+    for ch in "Bring up Capy splash".chars() {
+        let _ = reduce(
+            &mut state,
+            MissionAction::Key(key(KeyCode::Char(ch), KeyModifiers::NONE)),
+        );
+    }
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Enter, KeyModifiers::NONE)),
+    );
+    assert!(state.splash.active);
+    assert_eq!(
+        state.splash.mode,
+        capy_ai::tui::dither::SplashMode::Screensaver
+    );
+    let _ = reduce(&mut state, MissionAction::Mouse(mouse_click(5, 5)));
+    assert!(!state.splash.active);
+
     // /theme tokyo-night switches theme preset live.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('i'), KeyModifiers::NONE)),
+    );
     for ch in "/theme tokyo-night".chars() {
         let _ = reduce(
             &mut state,
