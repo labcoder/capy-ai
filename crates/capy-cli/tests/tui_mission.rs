@@ -533,6 +533,7 @@ fn narrow_viewport_collapses_single_column_at_50x18_and_40x14() {
                 "All green.",
             )],
             subagents: vec![],
+            before_cursor: None,
         },
     );
 
@@ -1099,6 +1100,7 @@ fn mission_control_renders_inline_png_protects_excluded_rects_and_cycles_g_in_na
             )),
             messages: vec![msg],
             subagents: Vec::new(),
+            before_cursor: None,
         },
     );
 
@@ -1854,4 +1856,203 @@ fn splash_dismisses_on_any_key_or_click_and_slash_theme_splash_work() {
             .all(|r| !r.intersects(modal_rect)),
         "avatar rect must not intersect occluding modal"
     );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mission_v41_modal_backdrop_links_drag_copy_tool_toggle_and_wheel_pagination() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+    use ratatui::style::Modifier;
+
+    let cap = sample_captain("jam_cap_v41", "Falcon", ThreadStatus::Idle, false, 0, 0);
+    let mut state = MissionState::new(MissionView::Captains, Some("REXC".to_owned()), true);
+    let _ = reduce(
+        &mut state,
+        MissionAction::SnapshotLoaded {
+            captains: vec![cap],
+            threads: vec![],
+        },
+    );
+    state.activate_thread("jam_cap_v41", &mut Vec::new());
+
+    let mut tool1 = sample_message(
+        "01M9M410000000000000000001",
+        MessageSource::Tool,
+        "tool detail line one
+tool detail line two",
+    );
+    tool1.tool = Some("bash".to_owned());
+    let asst = sample_message(
+        "01M9M410000000000000000002",
+        MessageSource::Assistant,
+        "Shipped [272def9](https://github.com/labcoder/capy-ai/commit/272def9a) in labcoder/capy-ai#18.",
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::ThreadLoaded {
+            thread_id: "jam_cap_v41".to_owned(),
+            thread: Box::new(sample_thread(
+                "jam_cap_v41",
+                "Falcon",
+                ThreadStatus::Idle,
+                None,
+                None,
+            )),
+            messages: vec![tool1, asst],
+            subagents: vec![],
+            before_cursor: Some("01M9M410000000000000000000".to_owned()),
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(110, 26)).expect("test term");
+    let mut regions = view::MissionFrameRegions::default();
+    term.draw(|f| {
+        regions = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw mission chat");
+    if let Some(chat) = &mut state.chat {
+        chat.last_viewport_height = regions.chat_viewport_height;
+        chat.last_max_scroll = regions.chat_max_scroll;
+    }
+
+    // 1. Markdown link & GitHub PR ref rendered cleanly and left-click opens URL.
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(screen.contains("272def9"), "{screen}");
+    assert!(!screen.contains("272def9 ("), "{screen}");
+    assert!(screen.contains("labcoder/capy-ai#18"), "{screen}");
+    let (pr_rect, pr_url) = state
+        .chat
+        .as_ref()
+        .unwrap()
+        .layout
+        .links
+        .iter()
+        .find(|(_, u)| u == "https://github.com/labcoder/capy-ai/pull/18")
+        .cloned()
+        .expect("clickable PR ref in mission chat");
+    let open_effects = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(pr_rect.x, pr_rect.y)),
+    );
+    assert!(open_effects.contains(&MissionEffect::OpenUrl(pr_url)));
+
+    // 2. Clicking tool pill expands ONLY that tool call.
+    let (pill_rect, _) = state.chat.as_ref().unwrap().layout.tool_pills[0].clone();
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_click(pill_rect.x + 1, pill_rect.y)),
+    );
+    assert!(
+        state
+            .chat
+            .as_ref()
+            .unwrap()
+            .is_tool_expanded("01M9M410000000000000000001")
+    );
+
+    // 3. Mouse drag inside mission transcript emits CopyToClipboard.
+    term.draw(|f| {
+        regions = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("redraw after tool toggle");
+    let vp = state
+        .chat
+        .as_ref()
+        .unwrap()
+        .layout
+        .transcript_viewport
+        .clone();
+    let (sx, sy) = (0..vp.rows.len())
+        .find_map(|dy| {
+            let line: String = vp.rows[dy].iter().map(String::as_str).collect();
+            line.find("Shipped").map(|dx| {
+                (
+                    vp.area.x + u16::try_from(dx).unwrap(),
+                    vp.area.y + u16::try_from(dy).unwrap(),
+                )
+            })
+        })
+        .expect("find Shipped in mission viewport");
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: sx,
+            row: sy,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: sx + 6,
+            row: sy,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    let copy_effects = reduce(
+        &mut state,
+        MissionAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: sx + 6,
+            row: sy,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(
+        copy_effects.contains(&MissionEffect::CopyToClipboard("Shipped".to_owned())),
+        "expected CopyToClipboard('Shipped'), got {copy_effects:?}"
+    );
+
+    // Esc clears selection while keeping focus in Transcript (does not jump to Sidebar).
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    assert!(state.chat.as_ref().unwrap().selection.is_none());
+    assert_eq!(state.focus, MissionFocus::Transcript);
+
+    // 4. Mouse wheel scroll-up at top emits LoadOlderMessages.
+    let tx_area = state.chat.as_ref().unwrap().layout.transcript_area;
+    let scroll_effects = reduce(
+        &mut state,
+        MissionAction::Mouse(mouse_scroll(tx_area.x + 2, tx_area.y + 2, true)),
+    );
+    assert!(
+        scroll_effects.contains(&MissionEffect::LoadOlderMessages {
+            thread_id: "jam_cap_v41".to_owned(),
+            before: "01M9M410000000000000000000".to_owned(),
+        }),
+        "wheel scroll-up in mission chat must emit LoadOlderMessages: {scroll_effects:?}"
+    );
+
+    // 5. Open Command Palette: backdrop dimmed, all visible rows non-empty, occluded links suppressed.
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+    );
+    let _ = reduce(
+        &mut state,
+        MissionAction::Key(key(KeyCode::Down, KeyModifiers::NONE)),
+    );
+    term.draw(|f| {
+        regions = view::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw mission palette");
+    let buf = term.backend().buffer();
+    let modal_rect = state.layout.modal_area;
+    assert!(buf.cell((1, 0)).unwrap().modifier.contains(Modifier::DIM));
+    for (row_rect, _) in &state.layout.modal_rows {
+        let row_text: String = (row_rect.x..row_rect.right())
+            .map(|x| buf.cell((x, row_rect.y)).unwrap().symbol())
+            .collect();
+        assert!(!row_text.trim().is_empty(), "mission palette row blank");
+    }
+    for span in &regions.links {
+        assert!(!Rect::new(span.x, span.y, span.width, 1).intersects(modal_rect));
+    }
 }

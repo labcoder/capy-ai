@@ -109,6 +109,16 @@ pub enum MissionAction {
         thread: Box<Thread>,
         messages: Vec<Message>,
         subagents: Vec<Subagent>,
+        before_cursor: Option<String>,
+    },
+    OlderMessagesLoaded {
+        thread_id: String,
+        messages: Vec<Message>,
+        before_cursor: Option<String>,
+    },
+    OlderMessagesFailed {
+        thread_id: String,
+        error: String,
     },
     ThreadRefreshed {
         thread_id: String,
@@ -239,6 +249,11 @@ pub enum MissionEffect {
     InterruptThread(String),
     SetMouseCapture(bool),
     OpenUrl(String),
+    CopyToClipboard(String),
+    LoadOlderMessages {
+        thread_id: String,
+        before: String,
+    },
     TriggerModalMotion,
     TriggerDrawerMotion,
     ClearModalMotion,
@@ -703,8 +718,12 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
         }
         MissionAction::Paste(raw) => apply_paste(state, raw),
         MissionAction::Mouse(mouse) => apply_mouse(state, mouse, &mut effects),
-        MissionAction::MouseScrollUp(lines) => apply_mouse_scroll(state, true, lines),
-        MissionAction::MouseScrollDown(lines) => apply_mouse_scroll(state, false, lines),
+        MissionAction::MouseScrollUp(lines) => {
+            apply_mouse_scroll(state, true, lines, &mut effects);
+        }
+        MissionAction::MouseScrollDown(lines) => {
+            apply_mouse_scroll(state, false, lines, &mut effects);
+        }
         MissionAction::ModelsLoaded(resp) => {
             state.default_model_id = resp.default_model_id().map(str::to_owned);
             state.model_catalog.clone_from(&resp.items);
@@ -796,6 +815,7 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
             thread,
             messages,
             subagents,
+            before_cursor,
         } => {
             state.tree.update_thread(&thread);
             if !thread.needs_you {
@@ -808,11 +828,35 @@ pub fn reduce(state: &mut MissionState, action: MissionAction) -> Vec<MissionEff
                     thread,
                     messages,
                     subagents,
+                    before_cursor,
                 },
                 &mut effects,
             );
             state.clamp_inbox_cursor();
             effects.push(MissionEffect::SyncOsc7501);
+        }
+        MissionAction::OlderMessagesLoaded {
+            thread_id,
+            messages,
+            before_cursor,
+        } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::OlderMessagesLoaded {
+                    messages,
+                    before_cursor,
+                },
+                &mut effects,
+            );
+        }
+        MissionAction::OlderMessagesFailed { thread_id, error } => {
+            forward_attach(
+                state,
+                &thread_id,
+                AttachAction::OlderMessagesFailed(error),
+                &mut effects,
+            );
         }
         MissionAction::ThreadRefreshed { thread_id, thread } => {
             state.tree.update_thread(&thread);
@@ -1145,6 +1189,10 @@ pub(crate) fn map_attach_effects(
                 out.push(MissionEffect::SetMouseCapture(enabled));
             }
             AttachEffect::OpenUrl(url) => out.push(MissionEffect::OpenUrl(url)),
+            AttachEffect::CopyToClipboard(text) => out.push(MissionEffect::CopyToClipboard(text)),
+            AttachEffect::LoadOlderMessages { thread_id, before } => {
+                out.push(MissionEffect::LoadOlderMessages { thread_id, before });
+            }
             AttachEffect::MissionSlash { .. } => {}
             AttachEffect::TriggerModalMotion => out.push(MissionEffect::TriggerModalMotion),
             AttachEffect::TriggerDrawerMotion => out.push(MissionEffect::TriggerDrawerMotion),

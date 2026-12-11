@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 
 use crate::term::osc8::LinkSpan;
 use crate::term::sanitize::sanitize_single_line;
@@ -19,12 +19,13 @@ use crate::tui::mission::state::{
     sync_chat_focus,
 };
 use crate::tui::mission::tree::render_tree;
-use crate::tui::motion::{MotionController, MotionRegions};
+use crate::tui::motion::{MotionController, MotionRegions, dim_modal_backdrop};
+use crate::tui::osc_backend::filter_occluded_links;
 use crate::tui::slash;
 use crate::tui::state::{AttachHitMap, AttachState};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::modal::{
-    centered_modal_rect, render_model_picker_list, render_palette_list,
+    centered_modal_rect, fill_modal_surface, render_model_picker_list, render_palette_list,
 };
 use crate::tui::widgets::{
     NARROW_BREAKPOINT, composer, header, render_h_hairline, render_v_hairline, subagents,
@@ -48,6 +49,7 @@ pub struct MissionFrameRegions {
 }
 
 /// Renders the complete `capy tui` Mission Control frame.
+#[allow(clippy::too_many_lines)]
 pub fn render(
     frame: &mut Frame<'_>,
     state: &mut MissionState,
@@ -146,13 +148,31 @@ pub fn render(
 
     render_footer(frame, root[2], state, theme);
 
+    let mut link_occluders = Vec::new();
+    if let Some(chat) = &state.chat
+        && chat.layout.slash_popup_area.width > 0
+        && chat.layout.slash_popup_area.height > 0
+    {
+        link_occluders.push(chat.layout.slash_popup_area);
+    }
     if let Some(modal) = &state.modal {
+        let m_rect = modal_rect(area, modal);
+        dim_modal_backdrop(
+            frame.buffer_mut(),
+            area,
+            m_rect,
+            &regions.excluded_rects,
+            theme,
+        );
         let (modal_rect, modal_rows) = render_modal(frame, area, state, modal, theme);
         state.layout.modal_area = modal_rect;
         state.layout.modal_rows = modal_rows;
         regions.motion.backdrop = Some(area);
         regions.motion.modal = Some(modal_rect);
+        link_occluders.push(modal_rect);
     }
+
+    filter_occluded_links(&mut regions.links, &link_occluders);
 
     regions
 }
@@ -541,6 +561,9 @@ fn render_chat_pane(
         &occluding_rects,
     );
     chat.layout.transcript_area = tx_area;
+    chat.layout.transcript_viewport = tx_out.viewport;
+    chat.layout.links = tx_out.hit_links;
+    chat.layout.tool_pills = tx_out.tool_pills;
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
     regions.excluded_rects.extend(tx_out.excluded_rects);
@@ -669,7 +692,7 @@ fn render_modal(
     theme: Theme,
 ) -> (Rect, Vec<(Rect, usize)>) {
     let rect = modal_rect(area, modal);
-    frame.render_widget(Clear, rect);
+    fill_modal_surface(frame, rect, theme);
 
     let rows = match modal {
         MissionModal::CommandPalette { query, selected } => {
@@ -702,13 +725,15 @@ fn render_modal(
 }
 
 fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
+    let surface = theme.modal_surface();
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border(true))
+        .style(surface)
+        .border_style(theme.on_modal_bg(theme.border(true)))
         .title(Span::styled(
             " Mission Control Keybindings & Slash Commands (? / Esc) ",
-            theme.accent_style(),
+            theme.on_modal_bg(theme.accent_style()),
         ));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
@@ -762,14 +787,19 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
         .iter()
         .map(|(k, desc)| {
             if desc.is_empty() {
-                Line::from(Span::styled((*k).to_owned(), theme.accent_style()))
+                Line::from(Span::styled(
+                    (*k).to_owned(),
+                    theme.on_modal_bg(theme.accent_style()),
+                ))
+                .style(surface)
             } else {
                 Line::from(vec![
-                    Span::styled(format!("{k:<34}"), theme.text()),
-                    Span::styled((*desc).to_owned(), theme.dim()),
+                    Span::styled(format!("{k:<34}"), theme.on_modal_bg(theme.text())),
+                    Span::styled((*desc).to_owned(), theme.on_modal_bg(theme.dim())),
                 ])
+                .style(surface)
             }
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines).style(surface), inner);
 }

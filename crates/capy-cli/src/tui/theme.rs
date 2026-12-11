@@ -273,6 +273,66 @@ impl Theme {
         }
     }
 
+    /// Solid elevated surface fill color for modals and floating popups (`TrueColor` / 256-color).
+    pub const fn modal_surface_bg(self) -> Option<Color> {
+        match self.effective_color() {
+            ColorSupport::TrueColor => Some(match self.preset {
+                ThemePreset::CapyWarm => Color::Rgb(30, 28, 22),
+                ThemePreset::Catppuccin => Color::Rgb(24, 24, 37),
+                ThemePreset::TokyoNight => Color::Rgb(22, 26, 38),
+                ThemePreset::CharmRose => Color::Rgb(30, 22, 34),
+                ThemePreset::Auto | ThemePreset::Mono => Color::Rgb(22, 26, 36),
+            }),
+            ColorSupport::Ansi256 => Some(Color::Indexed(235)),
+            ColorSupport::Ansi16 | ColorSupport::None => None,
+        }
+    }
+
+    /// Solid elevated surface style for modals and the floating `/` popup.
+    pub const fn modal_surface(self) -> Style {
+        match self.modal_surface_bg() {
+            Some(bg) => Style::new().bg(bg),
+            None => Style::new(),
+        }
+    }
+
+    /// Applies the modal surface background (when supported) onto `style`.
+    pub const fn on_modal_bg(self, style: Style) -> Style {
+        match self.modal_surface_bg() {
+            Some(bg) => style.bg(bg),
+            None => style,
+        }
+    }
+
+    /// Muted foreground color applied to dimmed backdrop cells behind an open modal.
+    pub const fn backdrop_dim_fg(self) -> Option<Color> {
+        match self.effective_color() {
+            ColorSupport::TrueColor => Some(Color::Rgb(86, 92, 104)),
+            ColorSupport::Ansi256 => Some(Color::Indexed(240)),
+            ColorSupport::Ansi16 => Some(Color::DarkGray),
+            ColorSupport::None => None,
+        }
+    }
+
+    /// Highlight style for active mouse-drag text selection inside the transcript.
+    pub const fn selection(self) -> Style {
+        match self.effective_color() {
+            ColorSupport::TrueColor => {
+                let bg = match self.preset {
+                    ThemePreset::CapyWarm => Color::Rgb(108, 86, 38),
+                    ThemePreset::Catppuccin => Color::Rgb(69, 71, 90),
+                    ThemePreset::TokyoNight => Color::Rgb(51, 70, 124),
+                    ThemePreset::CharmRose => Color::Rgb(104, 52, 92),
+                    ThemePreset::Auto | ThemePreset::Mono => Color::Rgb(54, 84, 132),
+                };
+                Style::new().fg(Color::White).bg(bg)
+            }
+            ColorSupport::Ansi256 => Style::new().fg(Color::White).bg(Color::Indexed(24)),
+            ColorSupport::Ansi16 => Style::new().fg(Color::White).bg(Color::Blue),
+            ColorSupport::None => Style::new().add_modifier(Modifier::REVERSED),
+        }
+    }
+
     /// Subtle tinted background fill for Capy-web user bubbles (`TrueColor` / 256-color only).
     pub const fn user_bubble_bg(self) -> Option<Color> {
         match self.effective_color() {

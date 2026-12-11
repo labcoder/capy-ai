@@ -65,6 +65,24 @@ impl TranscriptReducer {
         }
     }
 
+    /// Prepends an older page of committed messages before existing history,
+    /// deduplicating against previously seen message IDs and preserving order.
+    ///
+    /// Returns the number of newly prepended messages.
+    pub fn prepend_messages(&mut self, older: Vec<Message>) -> usize {
+        let mut fresh = Vec::with_capacity(older.len());
+        for message in older {
+            if self.seen_message_ids.insert(message.id.clone()) {
+                fresh.push(message);
+            }
+        }
+        let added = fresh.len();
+        if added > 0 {
+            self.messages.splice(0..0, fresh);
+        }
+        added
+    }
+
     /// Applies a [`StreamFrame`] (passing both its SSE `id:` and decoded [`StreamEvent`]).
     pub fn apply_frame(&mut self, frame: &StreamFrame) {
         self.apply(frame.id(), &frame.event);

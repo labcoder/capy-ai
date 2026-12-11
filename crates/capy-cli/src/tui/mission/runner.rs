@@ -17,6 +17,7 @@ use crate::cmd::load_authenticated_client;
 use crate::config::{resolve_project_for_read, resolve_splash_enabled};
 use crate::exit::{CliError, ExitCode};
 use crate::output::OutputConfig;
+use crate::term::OscPolicy;
 use crate::term::guard::{TerminalGuard, TerminalGuardOptions};
 use crate::term::osc7501::{OwnershipMode, StatusTracker};
 use crate::tui::images::{
@@ -24,9 +25,9 @@ use crate::tui::images::{
 };
 use crate::tui::mission::loader::{
     SNAPSHOT_REFRESH_INTERVAL, fetch_snapshot, spawn_crew_loader, spawn_digest_loader,
-    spawn_focused_thread_worker, spawn_inbox_reply, spawn_interrupt, spawn_overview_loader,
-    spawn_refresh_thread, spawn_send_message, spawn_snapshot_refresh, spawn_subagent_worker,
-    spawn_upload_file,
+    spawn_focused_thread_worker, spawn_inbox_reply, spawn_interrupt, spawn_load_older_messages,
+    spawn_overview_loader, spawn_refresh_thread, spawn_send_message, spawn_snapshot_refresh,
+    spawn_subagent_worker, spawn_upload_file,
 };
 use crate::tui::mission::state::{
     MissionAction, MissionEffect, MissionState, NarrowPane, reduce, sync_chat_focus,
@@ -36,8 +37,8 @@ use crate::tui::mission::{MissionParams, MissionView};
 use crate::tui::motion::MotionController;
 use crate::tui::osc_backend::{Osc8Backend, SYNC_UPDATE_BEGIN, SYNC_UPDATE_END, flush_links};
 use crate::tui::osc_sync::{
-    clear_osc_on_exit, emit_osc7577_tui_resume, open_external_url, sync_mission_osc7501,
-    write_raw_stdout,
+    clear_osc_on_exit, copy_to_clipboard, emit_osc7577_tui_resume, open_external_url,
+    sync_mission_osc7501, write_raw_stdout,
 };
 use crate::tui::runner::{sleep_or_pending, spawn_input_reader};
 use crate::tui::theme::Theme;
@@ -51,6 +52,7 @@ struct MissionRuntime<'a> {
     guard: &'a mut TerminalGuard,
     motion: &'a mut MotionController,
     status_tracker: &'a mut StatusTracker,
+    osc_policy: OscPolicy,
     focused_thread_task: &'a mut Option<JoinHandle<()>>,
     subagent_stream_task: &'a mut Option<JoinHandle<()>>,
     last_snapshot_at: &'a mut Instant,
@@ -175,6 +177,7 @@ pub async fn run_mission(params: MissionParams, out: OutputConfig) -> Result<Exi
         guard: &mut guard,
         motion: &mut motion,
         status_tracker: &mut status_tracker,
+        osc_policy,
         focused_thread_task: &mut focused_thread_task,
         subagent_stream_task: &mut subagent_stream_task,
         last_snapshot_at: &mut last_snapshot_at,
@@ -443,32 +446,34 @@ fn draw_frame(
 
     write_raw_stdout(SYNC_UPDATE_BEGIN);
 
+    let osc_policy = terminal.backend().policy();
     let effective_theme = theme.with_selected_preset(state.theme_preset);
     let mut frame_regions = view::MissionFrameRegions::default();
-    terminal
-        .draw(|frame| {
-            let regions = view::render(frame, state, effective_theme, rt.motion);
-            rt.motion.apply(
-                elapsed,
-                frame.buffer_mut(),
-                &regions.motion,
-                &regions.excluded_rects,
-            );
-            frame_regions = regions;
-        })
-        .map_err(CliError::Io)?;
+    {
+        let completed = terminal
+            .draw(|frame| {
+                let regions = view::render(frame, state, effective_theme, rt.motion);
+                rt.motion.apply(
+                    elapsed,
+                    frame.buffer_mut(),
+                    &regions.motion,
+                    &regions.excluded_rects,
+                );
+                frame_regions = regions;
+            })
+            .map_err(CliError::Io)?;
 
-    let osc_policy = terminal.backend().policy();
+        let mut stdout = io::stdout();
+        let _ = flush_links(
+            osc_policy,
+            &frame_regions.links,
+            completed.buffer,
+            &mut stdout,
+        );
+    }
     terminal
         .backend_mut()
         .set_links(frame_regions.links.clone());
-    let mut stdout = io::stdout();
-    let _ = flush_links(
-        osc_policy,
-        &frame_regions.links,
-        terminal.current_buffer_mut(),
-        &mut stdout,
-    );
     write_raw_stdout(SYNC_UPDATE_END);
 
     if let Some(chat) = &mut state.chat {
@@ -740,6 +745,15 @@ fn execute_effects(effects: Vec<MissionEffect>, state: &MissionState, rt: &mut M
                 let _ = rt.guard.set_mouse_capture(enabled);
             }
             MissionEffect::OpenUrl(url) => open_external_url(&url),
+            MissionEffect::CopyToClipboard(text) => copy_to_clipboard(&text, rt.osc_policy),
+            MissionEffect::LoadOlderMessages { thread_id, before } => {
+                spawn_load_older_messages(
+                    rt.client.clone(),
+                    thread_id,
+                    before,
+                    rt.action_tx.clone(),
+                );
+            }
             MissionEffect::TriggerModalMotion => rt.motion.trigger_modal_open(),
             MissionEffect::TriggerDrawerMotion => rt.motion.trigger_drawer_open(),
             MissionEffect::ClearModalMotion => rt.motion.clear_modal_transitions(),

@@ -4,12 +4,13 @@ use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 
 use crate::config::UiDensity;
 use crate::tui::modal::fuzzy_score;
 use crate::tui::theme::Theme;
 use crate::tui::widgets::header::truncate_chars;
+use crate::tui::widgets::modal::fill_modal_surface;
 use crate::tui::widgets::transcript::chat_content_rect;
 
 /// Supported composer slash commands across `capy attach` and `capy tui`.
@@ -289,7 +290,8 @@ pub fn render_slash_popup(
     selected: usize,
     theme: Theme,
 ) -> Vec<(Rect, usize)> {
-    frame.render_widget(Clear, popup_rect);
+    fill_modal_surface(frame, popup_rect, theme);
+    let surface = theme.modal_surface();
 
     let title = if popup_rect.width >= 48 {
         " Slash Commands (Tab complete · Enter run · Esc dismiss) "
@@ -299,8 +301,9 @@ pub fn render_slash_popup(
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border(true))
-        .title(Span::styled(title, theme.accent_style()));
+        .style(surface)
+        .border_style(theme.on_modal_bg(theme.border(true)))
+        .title(Span::styled(title, theme.on_modal_bg(theme.accent_style())));
     let inner = block.inner(popup_rect);
     frame.render_widget(block, popup_rect);
 
@@ -315,8 +318,9 @@ pub fn render_slash_popup(
                     " No matching command (Esc then Enter to send literally)",
                     usize::from(inner.width),
                 ),
-                theme.dim(),
-            ))),
+                theme.on_modal_bg(theme.dim()),
+            )))
+            .style(surface),
             inner,
         );
         return Vec::new();
@@ -357,23 +361,36 @@ pub fn render_slash_popup(
         let desc_budget = max_cols.saturating_sub(left_w + 1);
         let desc = truncate_chars(cmd.description(), desc_budget);
 
-        let mut spans = vec![Span::styled(
-            padded_left,
-            theme.accent_style().add_modifier(Modifier::BOLD),
-        )];
+        let is_selected = idx == clamped_sel;
+        let row_style = if is_selected {
+            theme.selected_row()
+        } else {
+            surface
+        };
+        let cmd_style = if is_selected {
+            theme.selected_row()
+        } else {
+            theme.on_modal_bg(theme.accent_style().add_modifier(Modifier::BOLD))
+        };
+        let desc_style = if is_selected {
+            theme.selected_row()
+        } else {
+            theme.on_modal_bg(theme.dim())
+        };
+
+        let mut spans = vec![Span::styled(padded_left, cmd_style)];
         if desc_budget > 0 {
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(desc, theme.dim()));
+            spans.push(Span::styled(" ", row_style));
+            spans.push(Span::styled(desc, desc_style));
+        }
+        let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        if used < max_cols {
+            spans.push(Span::styled(" ".repeat(max_cols - used), row_style));
         }
 
-        let line = Line::from(spans);
-        lines.push(if idx == clamped_sel {
-            line.style(theme.selected_row())
-        } else {
-            line
-        });
+        lines.push(Line::from(spans).style(row_style));
     }
 
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines).style(surface), inner);
     hit_rows
 }

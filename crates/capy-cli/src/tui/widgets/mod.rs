@@ -3,6 +3,7 @@
 pub mod code_block;
 pub(crate) mod composer;
 pub(crate) mod header;
+pub mod links;
 pub(crate) mod modal;
 pub(crate) mod subagents;
 pub(crate) mod transcript;
@@ -15,7 +16,8 @@ use ratatui::widgets::Paragraph;
 use crate::term::osc8::LinkSpan;
 use crate::tui::images::ImageLoadRequest;
 use crate::tui::keymap::Focus;
-use crate::tui::motion::{MotionController, MotionRegions};
+use crate::tui::motion::{MotionController, MotionRegions, dim_modal_backdrop};
+use crate::tui::osc_backend::filter_occluded_links;
 use crate::tui::slash;
 use crate::tui::state::{AttachHitMap, AttachState};
 use crate::tui::theme::Theme;
@@ -157,6 +159,9 @@ pub fn render(
         &occluding_rects,
     );
     state.layout.transcript_area = transcript_area;
+    state.layout.transcript_viewport = tx_out.viewport;
+    state.layout.links = tx_out.hit_links;
+    state.layout.tool_pills = tx_out.tool_pills;
     regions.motion.streaming_rail = tx_out.streaming_rail;
     regions.links.extend(tx_out.links);
     regions.excluded_rects = tx_out.excluded_rects;
@@ -176,12 +181,22 @@ pub fn render(
     }
 
     if let Some(modal_kind) = &state.modal {
+        let m_rect = modal::modal_rect(area, modal_kind);
+        dim_modal_backdrop(
+            frame.buffer_mut(),
+            area,
+            m_rect,
+            &regions.excluded_rects,
+            theme,
+        );
         let (modal_rect, modal_rows) = modal::render(frame, area, state, modal_kind, theme);
         state.layout.modal_area = modal_rect;
         state.layout.modal_rows = modal_rows;
         regions.motion.backdrop = Some(area);
         regions.motion.modal = Some(modal_rect);
     }
+
+    filter_occluded_links(&mut regions.links, &occluding_rects);
 
     regions
 }
