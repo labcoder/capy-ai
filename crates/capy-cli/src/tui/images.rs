@@ -10,6 +10,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use capy_api::models::MessageAttachmentFile;
 use image::DynamicImage;
@@ -49,6 +50,27 @@ pub const MIN_PREVIEW_INNER_COLS: u16 = 12;
 const MAX_DECODED_DIMENSION_PX: u32 = 1600;
 const MAX_INPUT_DIMENSION_PX: u32 = 16_384;
 const FALLBACK_FONT_SIZE: FontSize = FontSize::new(10, 20);
+const MAX_ENCODINGS_PER_IMAGE: usize = 4;
+
+/// Process-wide Kitty Graphics image ID counter shared by every `ImageCache` instance
+/// (chat attachments, sidebar Captain avatars, Digest avatars, and the Lightbox).
+static NEXT_KITTY_IMAGE_ID: AtomicU32 = AtomicU32::new(1);
+
+/// Allocates a strictly non-zero, process-wide unique Kitty Graphics image ID.
+pub fn alloc_global_kitty_id() -> u32 {
+    loop {
+        let cur = NEXT_KITTY_IMAGE_ID.load(Ordering::Relaxed);
+        let id = if cur == 0 { 1 } else { cur };
+        let next = id.wrapping_add(1);
+        let next = if next == 0 { 1 } else { next };
+        if NEXT_KITTY_IMAGE_ID
+            .compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            return id;
+        }
+    }
+}
 
 /// User-configured inline image preview mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -304,6 +326,7 @@ struct CachedProtocol {
     protocol: ImageProtocol,
     size: Size,
     is_tmux: bool,
+    kitty_id: Option<u32>,
     sliced: SlicedProtocol,
 }
 
@@ -323,7 +346,6 @@ pub struct ImageCache {
     entries: HashMap<String, CacheEntry>,
     ready_lru: VecDeque<String>,
     status_order: VecDeque<String>,
-    next_kitty_id: u32,
 }
 
 impl Default for ImageCache {
@@ -345,7 +367,6 @@ impl ImageCache {
             entries: HashMap::new(),
             ready_lru: VecDeque::new(),
             status_order: VecDeque::new(),
-            next_kitty_id: 1,
         }
     }
 
@@ -443,8 +464,26 @@ impl ImageCache {
         Some(img)
     }
 
-    /// Computes the aspect-preserving preview size in cells within `max_width x max_height`.
+    /// Computes the aspect-preserving preview size in cells within `max_width x max_height`,
+    /// clamped to [`MAX_IMAGE_ROWS`].
     pub fn preview_cell_size(
+        &self,
+        file_id: &str,
+        max_width: u16,
+        max_height: u16,
+        font_size: FontSize,
+    ) -> Option<Size> {
+        self.fitted_cell_size(
+            file_id,
+            max_width,
+            max_height.min(MAX_IMAGE_ROWS),
+            font_size,
+        )
+    }
+
+    /// Computes the aspect-preserving fitted cell size within `max_width x max_height`
+    /// without the inline `MAX_IMAGE_ROWS` cap (used by thumbnail cards and the Lightbox).
+    pub fn fitted_cell_size(
         &self,
         file_id: &str,
         max_width: u16,
@@ -457,16 +496,29 @@ impl ImageCache {
         let Some(CacheEntry::Ready { image, .. }) = self.entries.get(file_id) else {
             return None;
         };
-        let bounded_h = max_height.min(MAX_IMAGE_ROWS);
         let fitted = Resize::Fit(Some(FilterType::Triangle)).size_for(
             image,
             font_size,
-            Size::new(max_width, bounded_h),
+            Size::new(max_width, max_height),
         );
         Some(Size::new(
             fitted.width.clamp(1, max_width),
-            fitted.height.clamp(1, bounded_h),
+            fitted.height.clamp(1, max_height),
         ))
+    }
+
+    /// Returns the process-wide unique Kitty image ID assigned to an already-encoded
+    /// `(file_id, size, is_tmux)` entry, if present.
+    pub fn cached_kitty_id(&self, file_id: &str, size: Size, is_tmux: bool) -> Option<u32> {
+        match self.entries.get(file_id) {
+            Some(CacheEntry::Ready { encoded, .. }) => encoded
+                .iter()
+                .find(|c| {
+                    c.protocol == ImageProtocol::Kitty && c.size == size && c.is_tmux == is_tmux
+                })
+                .and_then(|c| c.kitty_id),
+            _ => None,
+        }
     }
 
     /// Returns a cached or freshly encoded `SlicedProtocol` for `(protocol, size, is_tmux)`,
@@ -495,31 +547,31 @@ impl ImageCache {
                 Some(CacheEntry::Ready { image, .. }) => Arc::clone(image),
                 _ => return None,
             };
-            let kitty_id = self.alloc_kitty_id();
             let resized =
                 Resize::Fit(Some(FilterType::Triangle)).resize(&image, font_size, size, None);
             // Construct protocol objects directly instead of Picker::from_query_stdio /
             // Picker::halfblocks, which shell out to `tmux set -p allow-passthrough on`.
-            let sliced = match protocol {
+            let (kitty_id, sliced) = match protocol {
                 ImageProtocol::Halfblocks => {
                     let hb = Halfblocks::new(resized, size).ok()?;
-                    SlicedProtocol::Halfblocks(hb)
+                    (None, SlicedProtocol::Halfblocks(hb))
                 }
                 ImageProtocol::Kitty => {
-                    let kitty = Kitty::new(resized, size, kitty_id, is_tmux, false, false).ok()?;
-                    SlicedProtocol::Kitty(kitty)
+                    let id = alloc_global_kitty_id();
+                    let kitty = Kitty::new(resized, size, id, is_tmux, false, false).ok()?;
+                    (Some(id), SlicedProtocol::Kitty(kitty))
                 }
                 ImageProtocol::Dither | ImageProtocol::Off => return None,
             };
             if let Some(CacheEntry::Ready { encoded, .. }) = self.entries.get_mut(file_id) {
-                // Retain up to 2 simultaneous encodings (e.g. 2x1 sidebar thumb + 8x4 digest avatar).
-                if encoded.len() >= 2 {
+                if encoded.len() >= MAX_ENCODINGS_PER_IMAGE {
                     encoded.remove(0);
                 }
                 encoded.push(CachedProtocol {
                     protocol,
                     size,
                     is_tmux,
+                    kitty_id,
                     sliced,
                 });
             }
@@ -533,12 +585,6 @@ impl ImageCache {
                 .map(|c| &c.sliced),
             _ => None,
         }
-    }
-
-    fn alloc_kitty_id(&mut self) -> u32 {
-        let id = self.next_kitty_id.max(1);
-        self.next_kitty_id = self.next_kitty_id.wrapping_add(1).max(1);
-        id
     }
 
     fn touch_lru(&mut self, file_id: &str) {
