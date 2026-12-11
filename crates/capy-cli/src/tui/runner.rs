@@ -17,6 +17,7 @@ use crate::cmd::load_authenticated_client;
 use crate::cmd::messages::{MAX_ULID_CURSOR, select_tail_cursor, upload_attachments};
 use crate::exit::{CliError, ExitCode};
 use crate::output::OutputConfig;
+use crate::term::OscPolicy;
 use crate::term::guard::{TerminalGuard, TerminalGuardOptions};
 use crate::term::osc7501::{OwnershipMode, StatusTracker};
 use crate::tui::AttachParams;
@@ -26,7 +27,8 @@ use crate::tui::images::{
 use crate::tui::motion::MotionController;
 use crate::tui::osc_backend::{Osc8Backend, SYNC_UPDATE_BEGIN, SYNC_UPDATE_END, flush_links};
 use crate::tui::osc_sync::{
-    clear_osc_on_exit, emit_osc7577_resume, open_external_url, sync_osc7501, write_raw_stdout,
+    clear_osc_on_exit, copy_to_clipboard, emit_osc7577_resume, open_external_url, sync_osc7501,
+    write_raw_stdout,
 };
 use crate::tui::state::{AttachAction, AttachEffect, AttachState, reduce};
 use crate::tui::stream_worker::{spawn_root_stream, spawn_subagent_stream};
@@ -42,6 +44,7 @@ struct RuntimeContext<'a> {
     guard: &'a mut TerminalGuard,
     motion: &'a mut MotionController,
     status_tracker: &'a mut StatusTracker,
+    osc_policy: OscPolicy,
     subagent_stream_task: &'a mut Option<JoinHandle<()>>,
 }
 
@@ -120,6 +123,7 @@ pub async fn run_attach(params: AttachParams, out: OutputConfig) -> Result<ExitC
             thread: Box::new(thread),
             messages: msg_page.items,
             subagents: sa_page.items,
+            before_cursor: msg_page.before_cursor,
         },
     );
 
@@ -150,6 +154,7 @@ pub async fn run_attach(params: AttachParams, out: OutputConfig) -> Result<ExitC
         guard: &mut guard,
         motion: &mut motion,
         status_tracker: &mut status_tracker,
+        osc_policy,
         subagent_stream_task: &mut subagent_stream_task,
     };
     execute_effects(init_effects, &state, &mut ctx);
@@ -271,32 +276,34 @@ fn draw_frame(
 
     write_raw_stdout(SYNC_UPDATE_BEGIN);
 
+    let osc_policy = terminal.backend().policy();
     let effective_theme = theme.with_selected_preset(state.theme_preset);
     let mut frame_regions = widgets::FrameRegions::default();
-    terminal
-        .draw(|frame| {
-            let regions = widgets::render(frame, state, effective_theme, ctx.motion);
-            ctx.motion.apply(
-                elapsed,
-                frame.buffer_mut(),
-                &regions.motion,
-                &regions.excluded_rects,
-            );
-            frame_regions = regions;
-        })
-        .map_err(CliError::Io)?;
+    {
+        let completed = terminal
+            .draw(|frame| {
+                let regions = widgets::render(frame, state, effective_theme, ctx.motion);
+                ctx.motion.apply(
+                    elapsed,
+                    frame.buffer_mut(),
+                    &regions.motion,
+                    &regions.excluded_rects,
+                );
+                frame_regions = regions;
+            })
+            .map_err(CliError::Io)?;
 
-    let osc_policy = terminal.backend().policy();
+        let mut stdout = io::stdout();
+        let _ = flush_links(
+            osc_policy,
+            &frame_regions.links,
+            completed.buffer,
+            &mut stdout,
+        );
+    }
     terminal
         .backend_mut()
         .set_links(frame_regions.links.clone());
-    let mut stdout = io::stdout();
-    let _ = flush_links(
-        osc_policy,
-        &frame_regions.links,
-        terminal.current_buffer_mut(),
-        &mut stdout,
-    );
 
     write_raw_stdout(SYNC_UPDATE_END);
 
@@ -443,6 +450,15 @@ fn execute_effects(effects: Vec<AttachEffect>, state: &AttachState, ctx: &mut Ru
                 let _ = ctx.guard.set_mouse_capture(enabled);
             }
             AttachEffect::OpenUrl(url) => open_external_url(&url),
+            AttachEffect::CopyToClipboard(text) => copy_to_clipboard(&text, ctx.osc_policy),
+            AttachEffect::LoadOlderMessages { thread_id, before } => {
+                spawn_load_older_messages(
+                    ctx.client.clone(),
+                    thread_id,
+                    before,
+                    ctx.action_tx.clone(),
+                );
+            }
             AttachEffect::TriggerModalMotion => ctx.motion.trigger_modal_open(),
             AttachEffect::TriggerDrawerMotion => ctx.motion.trigger_drawer_open(),
             AttachEffect::ClearModalMotion => ctx.motion.clear_modal_transitions(),
@@ -541,6 +557,32 @@ fn spawn_refresh(
                 .await
         {
             let _ = tx.send(AttachAction::SubagentsRefreshed(page.items));
+        }
+    });
+}
+
+fn spawn_load_older_messages(
+    client: CapyClient,
+    thread_id: String,
+    before: String,
+    tx: mpsc::UnboundedSender<AttachAction>,
+) {
+    tokio::spawn(async move {
+        let params = TranscriptPageParams {
+            after: None,
+            before: Some(before),
+            limit: Some(50),
+        };
+        match client.list_messages(&thread_id, &params).await {
+            Ok(page) => {
+                let _ = tx.send(AttachAction::OlderMessagesLoaded {
+                    messages: page.items,
+                    before_cursor: page.before_cursor,
+                });
+            }
+            Err(err) => {
+                let _ = tx.send(AttachAction::OlderMessagesFailed(err.to_string()));
+            }
         }
     });
 }

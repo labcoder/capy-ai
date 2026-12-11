@@ -4,6 +4,7 @@
 //! mutates state deterministically and returns a list of `AttachEffect`s for
 //! the async runner to execute.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui_textarea::{CursorMove, TextArea};
 
+use crate::cmd::messages::is_ulid_cursor;
 use crate::config::{ThemePreset, UiDensity};
 use crate::term::sanitize::validate_http_url;
 use crate::tui::dither::SplashState;
@@ -30,6 +32,7 @@ use crate::tui::modal::{
     filtered_palette_commands, handle_modal_input, move_modal_selection,
 };
 use crate::tui::paste::{apply_paste, cancel_unconfirmed_chip, confirm_next_chip};
+use crate::tui::selection::{RenderedViewport, TextSelection, format_copy_toast};
 use crate::tui::slash::{
     SlashCommand, SlashSubmit, filtered_slash_commands, is_slash_candidate, resolve_slash_submit,
 };
@@ -39,6 +42,9 @@ pub use crate::tui::paste::{AttachChipStatus, PendingAttachChip, detect_local_fi
 
 /// Maximum committed messages retained in memory per transcript view.
 pub const MAX_SCROLLBACK_MESSAGES: usize = 2_000;
+
+/// Page size requested when seeding and scrolling back through older transcript history.
+pub const HISTORY_PAGE_LIMIT: usize = 50;
 
 /// Built-in curated model suggestions shown alongside the thread's active model.
 pub(crate) const DEFAULT_MODELS: &[&str] = &[
@@ -79,7 +85,13 @@ pub enum AttachAction {
         thread: Box<Thread>,
         messages: Vec<Message>,
         subagents: Vec<Subagent>,
+        before_cursor: Option<String>,
     },
+    OlderMessagesLoaded {
+        messages: Vec<Message>,
+        before_cursor: Option<String>,
+    },
+    OlderMessagesFailed(String),
     ThreadRefreshed(Box<Thread>),
     SubagentsRefreshed(Vec<Subagent>),
     StreamFrames(Vec<StreamFrame>),
@@ -143,6 +155,11 @@ pub enum AttachEffect {
     InterruptThread,
     SetMouseCapture(bool),
     OpenUrl(String),
+    CopyToClipboard(String),
+    LoadOlderMessages {
+        thread_id: String,
+        before: String,
+    },
     MissionSlash {
         cmd: SlashCommand,
         arg: Option<String>,
@@ -157,6 +174,9 @@ pub enum AttachEffect {
 #[derive(Debug, Clone, Default)]
 pub struct AttachHitMap {
     pub transcript_area: Rect,
+    pub transcript_viewport: RenderedViewport,
+    pub links: Vec<(Rect, String)>,
+    pub tool_pills: Vec<(Rect, String)>,
     pub composer_area: Rect,
     pub subagents_area: Rect,
     pub subagent_rows: Vec<(Rect, usize)>,
@@ -204,6 +224,12 @@ pub struct AttachState {
     pub scroll_offset: u16,
     pub follow: bool,
     pub expand_tools: bool,
+    pub expanded_tool_ids: HashSet<String>,
+    collapsed_tool_ids: HashSet<String>,
+    pub selection: Option<TextSelection>,
+    pub oldest_cursor: Option<String>,
+    pub has_more_older: bool,
+    pub loading_older: bool,
     pub mouse_captured: bool,
     pub ask_reply_state: AskReplyState,
     pub stream_health: StreamHealth,
@@ -263,6 +289,12 @@ impl AttachState {
             scroll_offset: 0,
             follow: true,
             expand_tools: false,
+            expanded_tool_ids: HashSet::new(),
+            collapsed_tool_ids: HashSet::new(),
+            selection: None,
+            oldest_cursor: None,
+            has_more_older: false,
+            loading_older: false,
             mouse_captured,
             ask_reply_state: AskReplyState::None,
             stream_health: StreamHealth::Connecting,
@@ -472,10 +504,37 @@ impl AttachState {
         }
     }
 
+    /// Returns `true` when the individual tool message `tool_id` should render expanded.
+    pub fn is_tool_expanded(&self, tool_id: &str) -> bool {
+        if self.expand_tools {
+            !self.collapsed_tool_ids.contains(tool_id)
+        } else {
+            self.expanded_tool_ids.contains(tool_id)
+        }
+    }
+
+    /// Toggles the expanded state of one individual tool call, returning its new state.
+    pub fn toggle_tool_expanded(&mut self, tool_id: &str) -> bool {
+        if self.expand_tools {
+            if self.collapsed_tool_ids.remove(tool_id) {
+                true
+            } else {
+                self.collapsed_tool_ids.insert(tool_id.to_owned());
+                false
+            }
+        } else if self.expanded_tool_ids.remove(tool_id) {
+            false
+        } else {
+            self.expanded_tool_ids.insert(tool_id.to_owned());
+            true
+        }
+    }
+
     pub(crate) fn open_modal(&mut self, modal: ModalKind, effects: &mut Vec<AttachEffect>) {
         if self.focus != Focus::Modal {
             self.prev_focus = self.focus;
         }
+        self.selection = None;
         self.modal = Some(modal);
         self.focus = Focus::Modal;
         effects.push(AttachEffect::TriggerModalMotion);
@@ -501,7 +560,8 @@ impl AttachState {
         apply_key_action(self, action, effects);
     }
 
-    fn scroll_up(&mut self, lines: u16) {
+    fn scroll_up(&mut self, lines: u16, effects: &mut Vec<AttachEffect>) {
+        self.selection = None;
         let next = self
             .scroll_offset
             .saturating_add(lines)
@@ -510,25 +570,167 @@ impl AttachState {
         if self.scroll_offset > 0 {
             self.follow = false;
         }
+        self.maybe_trigger_load_older(effects);
     }
 
     fn scroll_down(&mut self, lines: u16) {
+        self.selection = None;
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
         if self.scroll_offset == 0 {
             self.follow = true;
         }
     }
 
-    fn scroll_to_top(&mut self) {
+    fn scroll_to_top(&mut self, effects: &mut Vec<AttachEffect>) {
+        self.selection = None;
         self.scroll_offset = self.last_max_scroll;
         if self.scroll_offset > 0 {
             self.follow = false;
         }
+        self.maybe_trigger_load_older(effects);
     }
 
     fn scroll_to_bottom(&mut self) {
+        self.selection = None;
         self.scroll_offset = 0;
         self.follow = true;
+    }
+
+    fn maybe_trigger_load_older(&mut self, effects: &mut Vec<AttachEffect>) {
+        if self.focused_subagent_id.is_none()
+            && self.has_more_older
+            && !self.loading_older
+            && self.scroll_offset >= self.last_max_scroll.saturating_sub(2)
+            && self.reducer.messages().len() < MAX_SCROLLBACK_MESSAGES
+            && let Some(before) = self.oldest_cursor.clone()
+        {
+            self.loading_older = true;
+            self.follow = false;
+            self.dirty = true;
+            effects.push(AttachEffect::LoadOlderMessages {
+                thread_id: self.thread_id.clone(),
+                before,
+            });
+        }
+    }
+
+    /// Handles left-button click/drag/release inside the transcript viewport
+    /// (links, per-tool pills, and drag-to-copy selection). Shared by `capy attach` and `capy tui`.
+    pub(crate) fn handle_transcript_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        effects: &mut Vec<AttachEffect>,
+    ) -> bool {
+        let col = mouse.column;
+        let row = mouse.row;
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if !rect_contains(self.layout.transcript_area, col, row) {
+                    return false;
+                }
+                self.focus = Focus::Transcript;
+                if let Some((_, url)) = self
+                    .layout
+                    .links
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, col, row))
+                    .cloned()
+                {
+                    self.selection = None;
+                    if let Ok(valid) = validate_http_url(&url) {
+                        effects.push(AttachEffect::OpenUrl(valid.to_owned()));
+                        self.status_toast = Some(format!("Opening {valid}"));
+                    }
+                    self.dirty = true;
+                    return true;
+                }
+                if let Some((_, tool_id)) = self
+                    .layout
+                    .tool_pills
+                    .iter()
+                    .find(|(r, _)| rect_contains(*r, col, row))
+                    .cloned()
+                {
+                    self.selection = None;
+                    self.toggle_tool_expanded(&tool_id);
+                    self.dirty = true;
+                    return true;
+                }
+                let point = self
+                    .layout
+                    .transcript_viewport
+                    .clamp_point(col, row)
+                    .unwrap_or((col, row));
+                self.selection = Some(TextSelection::start(point.0, point.1));
+                self.dirty = true;
+                true
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let Some(sel) = &mut self.selection else {
+                    return false;
+                };
+                if !sel.dragging {
+                    return false;
+                }
+                let point = self
+                    .layout
+                    .transcript_viewport
+                    .clamp_point(col, row)
+                    .unwrap_or((col, row));
+                if sel.cursor != point {
+                    sel.cursor = point;
+                    self.dirty = true;
+                }
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some(mut sel) = self.selection else {
+                    return false;
+                };
+                if !sel.dragging {
+                    return false;
+                }
+                let point = self
+                    .layout
+                    .transcript_viewport
+                    .clamp_point(col, row)
+                    .unwrap_or((col, row));
+                sel.cursor = point;
+                sel.dragging = false;
+                if sel.is_non_empty() {
+                    let extracted = self.layout.transcript_viewport.extract_text(sel);
+                    if extracted.is_empty() {
+                        self.selection = None;
+                    } else {
+                        self.selection = Some(sel);
+                        self.status_toast = Some(format_copy_toast(&extracted));
+                        effects.push(AttachEffect::CopyToClipboard(extracted));
+                    }
+                } else {
+                    self.selection = None;
+                }
+                self.dirty = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn copy_active_selection(&mut self, effects: &mut Vec<AttachEffect>) -> bool {
+        let Some(sel) = self.selection else {
+            return false;
+        };
+        if !sel.is_non_empty() {
+            return false;
+        }
+        let extracted = self.layout.transcript_viewport.extract_text(sel);
+        if extracted.is_empty() {
+            return false;
+        }
+        self.status_toast = Some(format_copy_toast(&extracted));
+        effects.push(AttachEffect::CopyToClipboard(extracted));
+        self.dirty = true;
+        true
     }
 
     fn clamp_subagent_cursor(&mut self) {
@@ -569,7 +771,7 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
         AttachAction::Mouse(mouse) => apply_mouse(state, mouse, &mut effects),
         AttachAction::MouseScrollUp(lines) => {
             if state.focus != Focus::Modal {
-                state.scroll_up(lines);
+                state.scroll_up(lines, &mut effects);
                 state.dirty = true;
             }
         }
@@ -589,6 +791,7 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
             thread,
             messages,
             subagents,
+            before_cursor,
         } => {
             state.record_known_model(thread.last_model_id.as_deref());
             if let Some(cap) = &thread.captain {
@@ -597,12 +800,58 @@ pub fn reduce(state: &mut AttachState, action: AttachAction) -> Vec<AttachEffect
             for msg in &messages {
                 state.record_known_model(msg.model.as_deref());
             }
+            let (oldest_cursor, has_more_older) =
+                resolve_initial_pagination(before_cursor, &messages);
+            state.oldest_cursor = oldest_cursor;
+            state.has_more_older = has_more_older;
+            state.loading_older = false;
             state.reducer = TranscriptReducer::with_messages(bound_messages(messages));
             state.thread = Some(*thread);
             state.subagents = subagents;
             state.clamp_subagent_cursor();
             state.dirty = true;
             effects.push(AttachEffect::SyncOsc7501);
+        }
+        AttachAction::OlderMessagesLoaded {
+            messages,
+            before_cursor,
+        } => {
+            state.loading_older = false;
+            for msg in &messages {
+                state.record_known_model(msg.model.as_deref());
+            }
+            let raw_len = messages.len();
+            let page_oldest_ulid = oldest_ulid_cursor(&messages);
+            let added = state.reducer.prepend_messages(messages);
+            let prev_cursor = state.oldest_cursor.clone();
+            if let Some(next) = before_cursor.filter(|s| !s.is_empty()) {
+                if prev_cursor.as_deref() == Some(next.as_str()) || added == 0 {
+                    state.has_more_older = false;
+                } else {
+                    state.oldest_cursor = Some(next);
+                    state.has_more_older = true;
+                }
+            } else if added > 0 && raw_len >= HISTORY_PAGE_LIMIT {
+                if let Some(ulid) = page_oldest_ulid
+                    && prev_cursor.as_deref() != Some(ulid.as_str())
+                {
+                    state.oldest_cursor = Some(ulid);
+                    state.has_more_older = true;
+                } else {
+                    state.has_more_older = false;
+                }
+            } else {
+                state.has_more_older = false;
+            }
+            if state.reducer.messages().len() >= MAX_SCROLLBACK_MESSAGES {
+                state.has_more_older = false;
+            }
+            state.dirty = true;
+        }
+        AttachAction::OlderMessagesFailed(err) => {
+            state.loading_older = false;
+            state.status_toast = Some(format!("Failed to load earlier messages: {err}"));
+            state.dirty = true;
         }
         AttachAction::ThreadRefreshed(thread) => {
             state.record_known_model(thread.last_model_id.as_deref());
@@ -738,17 +987,17 @@ fn apply_key_action(state: &mut AttachState, action: KeyAction, effects: &mut Ve
                 state.focus = Focus::Transcript;
             }
         }
-        KeyAction::ScrollUp(n) => state.scroll_up(n),
+        KeyAction::ScrollUp(n) => state.scroll_up(n, effects),
         KeyAction::ScrollDown(n) => state.scroll_down(n),
         KeyAction::PageUp => {
             let page = state.last_viewport_height.saturating_sub(2).max(1);
-            state.scroll_up(page);
+            state.scroll_up(page, effects);
         }
         KeyAction::PageDown => {
             let page = state.last_viewport_height.saturating_sub(2).max(1);
             state.scroll_down(page);
         }
-        KeyAction::ScrollTop => state.scroll_to_top(),
+        KeyAction::ScrollTop => state.scroll_to_top(effects),
         KeyAction::ScrollBottom => state.scroll_to_bottom(),
         KeyAction::SubagentUp => {
             state.subagent_cursor = state.subagent_cursor.saturating_sub(1);
@@ -762,11 +1011,16 @@ fn apply_key_action(state: &mut AttachState, action: KeyAction, effects: &mut Ve
         KeyAction::SubagentSelect => select_subagent_row(state, effects),
         KeyAction::ToggleToolCalls => {
             state.expand_tools = !state.expand_tools;
+            state.expanded_tool_ids.clear();
+            state.collapsed_tool_ids.clear();
             state.status_toast = Some(if state.expand_tools {
                 "Tool calls expanded".to_owned()
             } else {
                 "Tool calls collapsed".to_owned()
             });
+        }
+        KeyAction::CopySelection => {
+            let _ = state.copy_active_selection(effects);
         }
         KeyAction::CycleImageMode => state.cycle_image_mode(),
         KeyAction::OpenExternalUrl => {
@@ -1193,14 +1447,17 @@ fn apply_mouse(state: &mut AttachState, mouse: MouseEvent, effects: &mut Vec<Att
             }
 
             if rect_contains(state.layout.composer_area, col, row) {
+                state.selection = None;
                 state.focus = Focus::Composer;
                 state.dirty = true;
                 return;
             }
 
-            if rect_contains(state.layout.transcript_area, col, row) {
-                state.focus = Focus::Transcript;
-                state.dirty = true;
+            let _ = state.handle_transcript_mouse(mouse, effects);
+        }
+        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left) => {
+            if state.modal.is_none() {
+                let _ = state.handle_transcript_mouse(mouse, effects);
             }
         }
         MouseEventKind::ScrollUp => {
@@ -1222,7 +1479,7 @@ fn apply_mouse(state: &mut AttachState, mouse: MouseEvent, effects: &mut Vec<Att
                 state.dirty = true;
                 return;
             }
-            state.scroll_up(3);
+            state.scroll_up(3, effects);
             state.dirty = true;
         }
         MouseEventKind::ScrollDown => {
@@ -1290,6 +1547,9 @@ fn handle_escape(state: &mut AttachState, effects: &mut Vec<AttachEffect>) {
         }
         Focus::Subagents => state.focus = Focus::Transcript,
         Focus::Transcript => {
+            if state.selection.take().is_some() {
+                return;
+            }
             if state.focused_subagent_id.take().is_some() {
                 state.subagent_reducer = None;
                 state.subagent_cursor = 0;
@@ -1475,6 +1735,29 @@ fn apply_subagent_stream_frames(
             state.scroll_offset = 0;
         }
         state.dirty = true;
+    }
+}
+
+pub(crate) fn oldest_ulid_cursor(messages: &[Message]) -> Option<String> {
+    messages
+        .iter()
+        .find(|m| is_ulid_cursor(&m.id))
+        .map(|m| m.id.clone())
+}
+
+fn resolve_initial_pagination(
+    before_cursor: Option<String>,
+    messages: &[Message],
+) -> (Option<String>, bool) {
+    if let Some(cursor) = before_cursor.filter(|s| !s.is_empty()) {
+        return (Some(cursor), true);
+    }
+    let oldest = oldest_ulid_cursor(messages);
+    if messages.len() >= HISTORY_PAGE_LIMIT {
+        let has_more = oldest.is_some();
+        (oldest, has_more)
+    } else {
+        (oldest, false)
     }
 }
 

@@ -193,12 +193,20 @@ pub(crate) fn apply_mouse(
                             return;
                         }
                         if rect_contains(chat.layout.composer_area, col, row) {
+                            chat.selection = None;
                             state.focus = MissionFocus::Composer;
                             state.narrow_pane = NarrowPane::Chat;
                             state.dirty = true;
                             return;
                         }
                         if rect_contains(chat.layout.transcript_area, col, row) {
+                            let mut attach_effects = Vec::new();
+                            if chat.handle_transcript_mouse(mouse, &mut attach_effects) {
+                                if let Some(toast) = chat.status_toast.take() {
+                                    state.status_toast = Some(toast);
+                                }
+                                map_attach_effects(&thread_id, attach_effects, effects);
+                            }
                             state.focus = MissionFocus::Transcript;
                             state.narrow_pane = NarrowPane::Chat;
                             state.dirty = true;
@@ -235,8 +243,27 @@ pub(crate) fn apply_mouse(
                 }
             }
         }
-        MouseEventKind::ScrollUp => apply_mouse_scroll_at(state, col, row, true, 3),
-        MouseEventKind::ScrollDown => apply_mouse_scroll_at(state, col, row, false, 3),
+        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left) => {
+            if state.modal.is_none()
+                && state.view == MissionView::Captains
+                && let Some(chat) = &mut state.chat
+            {
+                let thread_id = chat.thread_id.clone();
+                let mut attach_effects = Vec::new();
+                if chat.handle_transcript_mouse(mouse, &mut attach_effects) {
+                    if let Some(toast) = chat.status_toast.take() {
+                        state.status_toast = Some(toast);
+                    }
+                    if chat.dirty {
+                        state.dirty = true;
+                        chat.dirty = false;
+                    }
+                    map_attach_effects(&thread_id, attach_effects, effects);
+                }
+            }
+        }
+        MouseEventKind::ScrollUp => apply_mouse_scroll_at(state, col, row, true, 3, effects),
+        MouseEventKind::ScrollDown => apply_mouse_scroll_at(state, col, row, false, 3, effects),
         _ => {}
     }
 }
@@ -291,7 +318,14 @@ fn handle_tree_click(
     state.dirty = true;
 }
 
-fn apply_mouse_scroll_at(state: &mut MissionState, col: u16, row: u16, up: bool, lines: u16) {
+fn apply_mouse_scroll_at(
+    state: &mut MissionState,
+    col: u16,
+    row: u16,
+    up: bool,
+    lines: u16,
+    effects: &mut Vec<MissionEffect>,
+) {
     if state.modal.is_some() {
         if rect_contains(state.layout.modal_area, col, row) {
             move_modal_selection(state, if up { -1 } else { 1 });
@@ -355,8 +389,7 @@ fn apply_mouse_scroll_at(state: &mut MissionState, col: u16, row: u16, up: bool,
                 } else {
                     AttachAction::MouseScrollDown(lines)
                 };
-                let mut ignored = Vec::new();
-                forward_attach(state, &active_id, act, &mut ignored);
+                forward_attach(state, &active_id, act, effects);
             }
         }
         MissionView::Inbox => {
@@ -380,7 +413,12 @@ fn apply_mouse_scroll_at(state: &mut MissionState, col: u16, row: u16, up: bool,
     }
 }
 
-pub(crate) fn apply_mouse_scroll(state: &mut MissionState, up: bool, lines: u16) {
+pub(crate) fn apply_mouse_scroll(
+    state: &mut MissionState,
+    up: bool,
+    lines: u16,
+    effects: &mut Vec<MissionEffect>,
+) {
     if state.focus == MissionFocus::Modal {
         return;
     }
@@ -410,8 +448,7 @@ pub(crate) fn apply_mouse_scroll(state: &mut MissionState, up: bool, lines: u16)
         } else {
             AttachAction::MouseScrollDown(lines)
         };
-        let mut ignored = Vec::new();
-        forward_attach(state, &active_id, act, &mut ignored);
+        forward_attach(state, &active_id, act, effects);
     }
 }
 
@@ -507,6 +544,9 @@ pub(crate) fn apply_key_action(
         MissionKeyAction::ToggleSubagents => toggle_subagents(state, effects),
         MissionKeyAction::ToggleToolCalls => {
             dispatch_chat_key(state, KeyAction::ToggleToolCalls, effects);
+        }
+        MissionKeyAction::CopySelection => {
+            dispatch_chat_key(state, KeyAction::CopySelection, effects);
         }
         MissionKeyAction::CycleImageMode => state.cycle_image_mode(),
         MissionKeyAction::OpenExternalUrl => open_selected_url(state, effects),
@@ -1045,6 +1085,14 @@ fn apply_escape(state: &mut MissionState, effects: &mut Vec<MissionEffect>) {
         MissionFocus::Subagents => state.focus = MissionFocus::Transcript,
         MissionFocus::Digest => toggle_digest(state, effects),
         MissionFocus::Transcript => {
+            if state
+                .chat
+                .as_mut()
+                .and_then(|c| c.selection.take())
+                .is_some()
+            {
+                return;
+            }
             if state
                 .chat
                 .as_ref()

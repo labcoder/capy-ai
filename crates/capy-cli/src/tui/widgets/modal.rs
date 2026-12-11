@@ -12,6 +12,22 @@ use crate::tui::state::{AttachState, ModalKind};
 use crate::tui::theme::Theme;
 use crate::tui::widgets::header::truncate_chars;
 
+/// Clears `rect` and paints every cell with `theme.modal_surface()` so underlying
+/// text never bleeds through centered modals or the floating `/` slash popup.
+pub(crate) fn fill_modal_surface(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
+    frame.render_widget(Clear, rect);
+    let surface = theme.modal_surface();
+    let clipped = rect.intersection(frame.area());
+    let buf = frame.buffer_mut();
+    for y in clipped.y..clipped.bottom() {
+        for x in clipped.x..clipped.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_style(surface);
+            }
+        }
+    }
+}
+
 pub fn render(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -20,7 +36,7 @@ pub fn render(
     theme: Theme,
 ) -> (Rect, Vec<(Rect, usize)>) {
     let rect = modal_rect(area, modal);
-    frame.render_widget(Clear, rect);
+    fill_modal_surface(frame, rect, theme);
 
     let rows = match modal {
         ModalKind::CommandPalette { query, selected } => {
@@ -98,11 +114,16 @@ pub(crate) fn render_palette_list(
     items: &[(String, String)],
     theme: Theme,
 ) -> Vec<(Rect, usize)> {
+    let surface = theme.modal_surface();
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border(true))
-        .title(Span::styled(" Command Palette ", theme.accent_style()));
+        .style(surface)
+        .border_style(theme.on_modal_bg(theme.border(true)))
+        .title(Span::styled(
+            " Command Palette ",
+            theme.on_modal_bg(theme.accent_style()),
+        ));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     if inner.width == 0 || inner.height < 2 {
@@ -116,9 +137,10 @@ pub(crate) fn render_palette_list(
 
     frame.render_widget(
         Paragraph::new(Line::from(vec![
-            Span::styled(" > ", theme.accent_style()),
-            Span::styled(query, theme.text()),
-        ])),
+            Span::styled(" > ", theme.on_modal_bg(theme.accent_style())),
+            Span::styled(query, theme.on_modal_bg(theme.text())),
+        ]))
+        .style(surface),
         chunks[0],
     );
 
@@ -127,8 +149,9 @@ pub(crate) fn render_palette_list(
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 " No matching commands",
-                theme.dim(),
-            ))),
+                theme.on_modal_bg(theme.dim()),
+            )))
+            .style(surface),
             list_area,
         );
         return Vec::new();
@@ -142,6 +165,7 @@ pub(crate) fn render_palette_list(
         0
     };
 
+    let row_w = usize::from(list_area.width);
     let mut lines = Vec::with_capacity(visible_h.min(items.len()));
     let mut hit_rows = Vec::with_capacity(visible_h.min(items.len()));
     for (vis_idx, (idx, (label, shortcut))) in items
@@ -156,22 +180,41 @@ pub(crate) fn render_palette_list(
             .saturating_add(u16::try_from(vis_idx).unwrap_or(0));
         hit_rows.push((Rect::new(list_area.x, row_y, list_area.width, 1), idx));
 
-        let line = if shortcut.is_empty() {
-            Line::from(format!(" {label}"))
+        let is_selected = idx == clamped_sel;
+        let row_base = if is_selected {
+            theme.selected_row()
         } else {
-            Line::from(vec![
-                Span::raw(format!(" {label} ")),
-                Span::styled(format!("[{shortcut}]"), theme.dim()),
-            ])
+            theme.on_modal_bg(theme.text())
         };
-        lines.push(if idx == clamped_sel {
-            line.style(theme.selected_row())
+        let sc_style = if is_selected {
+            theme.selected_row()
         } else {
-            line
-        });
+            theme.on_modal_bg(theme.dim())
+        };
+
+        let mut spans = Vec::with_capacity(3);
+        let mut used = 0usize;
+        if shortcut.is_empty() {
+            let text = truncate_chars(&format!(" {label}"), row_w);
+            used += text.chars().count();
+            spans.push(Span::styled(text, row_base));
+        } else {
+            let tag = format!("[{shortcut}]");
+            let tag_len = tag.chars().count();
+            let label_budget = row_w.saturating_sub(tag_len + 2).max(4);
+            let label_text = format!(" {} ", truncate_chars(label, label_budget));
+            used += label_text.chars().count() + tag_len;
+            spans.push(Span::styled(label_text, row_base));
+            spans.push(Span::styled(tag, sc_style));
+        }
+        if used < row_w {
+            spans.push(Span::styled(" ".repeat(row_w - used), row_base));
+        }
+
+        lines.push(Line::from(spans).style(row_base));
     }
 
-    frame.render_widget(Paragraph::new(lines), list_area);
+    frame.render_widget(Paragraph::new(lines).style(surface), list_area);
     hit_rows
 }
 
@@ -186,13 +229,15 @@ pub(crate) fn render_model_picker_list(
     active_model_id: Option<&str>,
     theme: Theme,
 ) -> Vec<(Rect, usize)> {
+    let surface = theme.modal_surface();
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border(true))
+        .style(surface)
+        .border_style(theme.on_modal_bg(theme.border(true)))
         .title(Span::styled(
             " Model Picker (Alt+M / F3) ",
-            theme.accent_style(),
+            theme.on_modal_bg(theme.accent_style()),
         ));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
@@ -212,16 +257,20 @@ pub(crate) fn render_model_picker_list(
     };
     let filter_area = chunks[0];
     let filter_line = Line::from(vec![
-        Span::styled(" filter: ", theme.dim()),
-        Span::styled(query, theme.text()),
-        Span::styled(format!("  ({count_label})"), theme.dim()),
+        Span::styled(" filter: ", theme.on_modal_bg(theme.dim())),
+        Span::styled(query, theme.on_modal_bg(theme.text())),
+        Span::styled(format!("  ({count_label})"), theme.on_modal_bg(theme.dim())),
     ]);
-    frame.render_widget(Paragraph::new(filter_line), filter_area);
+    frame.render_widget(Paragraph::new(filter_line).style(surface), filter_area);
 
     let list_area = chunks[1];
     if items.is_empty() {
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(" No matching models", theme.dim()))),
+            Paragraph::new(Line::from(Span::styled(
+                " No matching models",
+                theme.on_modal_bg(theme.dim()),
+            )))
+            .style(surface),
             list_area,
         );
         return Vec::new();
@@ -251,12 +300,35 @@ pub(crate) fn render_model_picker_list(
             .saturating_add(u16::try_from(vis_idx).unwrap_or(0));
         hit_rows.push((Rect::new(list_area.x, row_y, list_area.width, 1), idx));
 
+        let is_selected = idx == clamped_sel;
+        let row_style = if is_selected {
+            theme.selected_row()
+        } else {
+            surface
+        };
         let is_active = active_model_id == Some(item.id.as_str());
         let marker = if is_active { "● " } else { "  " };
-        let marker_style = if is_active {
-            theme.accent_style()
+        let marker_style = if is_selected {
+            theme.selected_row()
+        } else if is_active {
+            theme.on_modal_bg(theme.accent_style())
         } else {
-            theme.dim()
+            theme.on_modal_bg(theme.dim())
+        };
+        let primary_style = if is_selected {
+            theme.selected_row()
+        } else {
+            theme.on_modal_bg(theme.text().add_modifier(Modifier::BOLD))
+        };
+        let dim_style = if is_selected {
+            theme.selected_row()
+        } else {
+            theme.on_modal_bg(theme.dim())
+        };
+        let badge_style = if is_selected {
+            theme.selected_row()
+        } else {
+            theme.on_modal_bg(theme.accent_style())
         };
 
         let billing_badge = if item.billing.is_empty() {
@@ -280,52 +352,54 @@ pub(crate) fn render_model_picker_list(
         };
 
         let left_budget = max_cols.saturating_sub(3 + suffix_len).max(10);
-        let mut spans = vec![Span::raw(" "), Span::styled(marker, marker_style)];
+        let mut spans = vec![
+            Span::styled(" ", row_style),
+            Span::styled(marker, marker_style),
+        ];
 
         let primary_chars = primary.chars().count();
         if primary_chars >= left_budget {
             spans.push(Span::styled(
                 truncate_chars(&primary, left_budget),
-                theme.text().add_modifier(Modifier::BOLD),
+                primary_style,
             ));
         } else {
-            spans.push(Span::styled(
-                primary,
-                theme.text().add_modifier(Modifier::BOLD),
-            ));
+            spans.push(Span::styled(primary, primary_style));
             let rem = left_budget.saturating_sub(primary_chars);
             if !id_part.is_empty() && rem > 4 {
-                spans.push(Span::styled(truncate_chars(&id_part, rem), theme.dim()));
+                spans.push(Span::styled(truncate_chars(&id_part, rem), dim_style));
             }
         }
 
         if !billing_badge.is_empty() {
-            spans.push(Span::styled(billing_badge, theme.accent_style()));
+            spans.push(Span::styled(billing_badge, badge_style));
         }
         if !default_tag.is_empty() {
-            spans.push(Span::styled(default_tag, theme.dim()));
+            spans.push(Span::styled(default_tag, dim_style));
         }
 
-        let line = Line::from(spans);
-        lines.push(if idx == clamped_sel {
-            line.style(theme.selected_row())
-        } else {
-            line
-        });
+        let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        if used < max_cols {
+            spans.push(Span::styled(" ".repeat(max_cols - used), row_style));
+        }
+        let line = Line::from(spans).style(row_style);
+        lines.push(line);
     }
 
-    frame.render_widget(Paragraph::new(lines), list_area);
+    frame.render_widget(Paragraph::new(lines).style(surface), list_area);
     hit_rows
 }
 
 fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
+    let surface = theme.modal_surface();
     let block = Block::default()
         .borders(Borders::ALL)
         .border_type(BorderType::Rounded)
-        .border_style(theme.border(true))
+        .style(surface)
+        .border_style(theme.on_modal_bg(theme.border(true)))
         .title(Span::styled(
             " Keybindings & Slash Commands (? / Esc to close) ",
-            theme.accent_style(),
+            theme.on_modal_bg(theme.accent_style()),
         ));
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
@@ -369,15 +443,20 @@ fn render_help(frame: &mut Frame<'_>, rect: Rect, theme: Theme) {
         .iter()
         .map(|(k, desc)| {
             if desc.is_empty() {
-                Line::from(Span::styled((*k).to_owned(), theme.accent_style()))
+                Line::from(Span::styled(
+                    (*k).to_owned(),
+                    theme.on_modal_bg(theme.accent_style()),
+                ))
+                .style(surface)
             } else {
                 Line::from(vec![
-                    Span::styled(format!("{k:<35}"), theme.text()),
-                    Span::styled((*desc).to_owned(), theme.dim()),
+                    Span::styled(format!("{k:<35}"), theme.on_modal_bg(theme.text())),
+                    Span::styled((*desc).to_owned(), theme.on_modal_bg(theme.dim())),
                 ])
+                .style(surface)
             }
         })
         .collect();
 
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines).style(surface), inner);
 }

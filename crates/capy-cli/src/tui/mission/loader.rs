@@ -185,6 +185,7 @@ pub(crate) fn spawn_focused_thread_worker(
                         thread: Box::new(thread),
                         messages: msg_page.items,
                         subagents: sa_page.items,
+                        before_cursor: msg_page.before_cursor,
                     })
                     .is_err()
                 {
@@ -392,6 +393,37 @@ pub(crate) fn spawn_refresh_thread(
                 thread_id,
                 subagents: page.items,
             });
+        }
+    });
+}
+
+/// Loads one older page of messages (`GET /threads/{id}/messages?before=<cursor>`).
+pub(crate) fn spawn_load_older_messages(
+    client: CapyClient,
+    thread_id: String,
+    before: String,
+    tx: mpsc::UnboundedSender<MissionAction>,
+) {
+    tokio::spawn(async move {
+        let params = TranscriptPageParams {
+            after: None,
+            before: Some(before),
+            limit: Some(50),
+        };
+        match client.list_messages(&thread_id, &params).await {
+            Ok(page) => {
+                let _ = tx.send(MissionAction::OlderMessagesLoaded {
+                    thread_id,
+                    messages: page.items,
+                    before_cursor: page.before_cursor,
+                });
+            }
+            Err(err) => {
+                let _ = tx.send(MissionAction::OlderMessagesFailed {
+                    thread_id,
+                    error: err.to_string(),
+                });
+            }
         }
     });
 }

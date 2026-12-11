@@ -416,6 +416,7 @@ fn conversation_ask_shows_refreshing_until_refetch_confirms_cleared() {
             thread: Box::new(ask_thread),
             messages: Vec::new(),
             subagents: Vec::new(),
+            before_cursor: None,
         },
     );
 
@@ -635,6 +636,7 @@ fn renders_cleanly_at_120x36_and_64x24_with_credits_streaming_rail_tools_subagen
                 sample_subagent("jam_sa_1", "1", "Verify parser", SubagentStatus::Working),
                 sample_subagent("jam_sa_2", "2", "Check docs", SubagentStatus::Done),
             ],
+            before_cursor: None,
         },
     );
 
@@ -768,6 +770,7 @@ fn subagent_focus_enforces_single_subagent_stream_budget_and_heartbeats_skip_dir
                 sample_subagent("jam_sa_1", "1", "Worker 1", SubagentStatus::Working),
                 sample_subagent("jam_sa_2", "2", "Worker 2", SubagentStatus::Working),
             ],
+            before_cursor: None,
         },
     );
 
@@ -1049,6 +1052,7 @@ fn test_backend_renders_halfblock_png_reports_excluded_rects_and_shields_from_mo
             thread: Box::new(sample_thread(None)),
             messages: vec![msg],
             subagents: Vec::new(),
+            before_cursor: None,
         },
     );
 
@@ -1216,6 +1220,7 @@ fn user_bubble_vs_unboxed_assistant_prose_and_streaming_rail_settlement() {
             thread: Box::new(sample_thread(None)),
             messages: vec![user_msg, tool_msg, asst_msg],
             subagents: Vec::new(),
+            before_cursor: None,
         },
     );
 
@@ -1365,6 +1370,7 @@ fn fenced_code_cards_highlight_rust_json_shell_and_unclosed_streaming_fence() {
             thread: Box::new(sample_thread(None)),
             messages: vec![asst_msg],
             subagents: Vec::new(),
+            before_cursor: None,
         },
     );
     reduce(
@@ -1436,6 +1442,7 @@ fn comfortable_vs_compact_density_measure_cap_and_command_palette_toggle() {
                 None,
             )],
             subagents: Vec::new(),
+            before_cursor: None,
         },
     );
 
@@ -1638,6 +1645,7 @@ fn live_model_picker_loads_69_models_fuzzy_filters_id_and_name_and_scrolls() {
             thread: Box::new(sample_thread(None)),
             messages: Vec::new(),
             subagents: Vec::new(),
+            before_cursor: None,
         },
     );
     let _ = reduce(&mut state, AttachAction::ModelsLoaded(sample_69_models()));
@@ -1738,6 +1746,7 @@ fn slash_typeahead_popup_completes_executes_escapes_and_occludes_kitty_images() 
             thread: Box::new(sample_thread(None)),
             messages: vec![img_msg],
             subagents: Vec::new(),
+            before_cursor: None,
         },
     );
     let tiny = image::DynamicImage::new_rgba8(8, 8);
@@ -1935,6 +1944,7 @@ fn attach_mouse_click_hit_testing_and_wheel_routing() {
                 "Worker",
                 SubagentStatus::Working,
             )],
+            before_cursor: None,
         },
     );
     let _ = reduce(&mut state, AttachAction::ModelsLoaded(sample_69_models()));
@@ -2031,6 +2041,7 @@ fn slash_theme_and_splash_update_attach_state_live() {
             thread: Box::new(sample_thread(None)),
             messages: vec![],
             subagents: vec![],
+            before_cursor: None,
         },
     );
     assert_eq!(state.theme_preset, ThemePreset::Auto);
@@ -2092,4 +2103,602 @@ fn slash_theme_and_splash_update_attach_state_live() {
         AttachAction::Key(key(KeyCode::Char(' '), KeyModifiers::NONE)),
     );
     assert!(!state.splash.active);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn modal_backdrop_stays_dimmed_across_navigation_fills_surface_and_suppresses_occluded_links() {
+    use ratatui::style::Modifier;
+
+    let mut state = AttachState::new("jam_modal_test", false, true);
+    let link_msg = sample_message(
+        "01M9LINK000000000000000001",
+        MessageSource::Assistant,
+        "Check [272def9](https://github.com/labcoder/capy-ai/commit/272def9a) and https://example.com/a and https://example.com/b
+
+More prose at the center with [commit-link](https://github.com/labcoder/capy-ai/commit/deadbeef) and labcoder/capy-ai#18.",
+        None,
+    );
+    let _ = reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![link_msg],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let mut motion = MotionController::new(false);
+    let mut term = Terminal::new(TestBackend::new(100, 28)).expect("test term");
+
+    // Open Command Palette via Ctrl+P.
+    let effects = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+    );
+    assert!(effects.contains(&AttachEffect::TriggerModalMotion));
+    motion.trigger_modal_open();
+
+    // Advance well past the 120ms entrance transition, then press Down/Up.
+    let mut regions = widgets::FrameRegions::default();
+    term.draw(|f| {
+        regions = widgets::render(f, &mut state, theme, &motion);
+        motion.apply(
+            Duration::from_millis(200),
+            f.buffer_mut(),
+            &regions.motion,
+            &regions.excluded_rects,
+        );
+    })
+    .expect("draw modal frame 1");
+
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Down, KeyModifiers::NONE)),
+    );
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Down, KeyModifiers::NONE)),
+    );
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Up, KeyModifiers::NONE)),
+    );
+
+    term.draw(|f| {
+        regions = widgets::render(f, &mut state, theme, &motion);
+        motion.apply(
+            Duration::from_millis(50),
+            f.buffer_mut(),
+            &regions.motion,
+            &regions.excluded_rects,
+        );
+    })
+    .expect("draw modal after Up/Down");
+
+    let buf = term.backend().buffer();
+    let modal_rect = state.layout.modal_area;
+    assert!(modal_rect.width > 20 && modal_rect.height > 8);
+
+    // 1. Cells outside modal_rect stay persistently dimmed AFTER 200ms and Up/Down.
+    let outside_cell = buf.cell((1, 0)).expect("header cell");
+    assert!(
+        outside_cell.modifier.contains(Modifier::DIM),
+        "backdrop cell outside modal_rect must stay dimmed after navigation"
+    );
+
+    // 2. Every cell inside modal_rect has solid modal_surface (or selected_row) styling.
+    let surface_bg = theme.modal_surface_bg().expect("TrueColor modal surface");
+    assert_eq!(
+        buf.cell((modal_rect.x, modal_rect.y)).unwrap().bg,
+        surface_bg,
+        "modal border cell must sit on solid elevated modal_surface"
+    );
+
+    // 3. Every visible palette row renders non-empty text (zero blank gaps).
+    assert!(
+        !state.layout.modal_rows.is_empty(),
+        "command palette must populate hit rows"
+    );
+    for (row_rect, _) in &state.layout.modal_rows {
+        let row_text: String = (row_rect.x..row_rect.right())
+            .map(|x| buf.cell((x, row_rect.y)).unwrap().symbol())
+            .collect();
+        assert!(
+            !row_text.trim().is_empty(),
+            "palette row at y={} rendered blank!",
+            row_rect.y
+        );
+    }
+    let modal_screen = buffer_to_string(buf);
+    assert!(modal_screen.contains("Switch model"), "{modal_screen}");
+    assert!(
+        modal_screen.contains("Cycle color theme preset"),
+        "{modal_screen}"
+    );
+
+    // 4. Zero OSC 8 LinkSpans intersect modal_rect.
+    for span in &regions.links {
+        let span_rect = Rect::new(span.x, span.y, span.width, 1);
+        assert!(
+            !span_rect.intersects(modal_rect),
+            "OSC 8 link {span:?} must not overlap modal_rect {modal_rect:?}"
+        );
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn markdown_links_and_github_refs_render_clean_labels_emit_osc8_and_skip_code() {
+    use capy_ai::tui::osc_backend::flush_links;
+
+    let mut state = AttachState::new("jam_links_test", false, true);
+    let md = concat!(
+        "See [272def9](https://github.com/labcoder/capy-ai/commit/272def9a) and ",
+        "labcoder/capy-ai#18 and https://example.com/docs.
+
+",
+        "Inline code `labcoder/capy-ai#99` and `[raw](https://ignored.example.com)` stay literal.
+
+",
+        "```rust
+",
+        "// labcoder/capy-ai#77 https://codeblock.example.com
+",
+        "```"
+    );
+    let _ = reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![sample_message(
+                "01M9LINK000000000000000002",
+                MessageSource::Assistant,
+                md,
+                None,
+            )],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(100, 26)).expect("test term");
+    let mut regions = widgets::FrameRegions::default();
+    let mut osc_wire = Vec::new();
+    {
+        let completed = term
+            .draw(|f| {
+                regions = widgets::render(f, &mut state, theme, &motion);
+            })
+            .expect("draw links frame");
+        flush_links(
+            OscPolicy::enabled(),
+            &regions.links,
+            completed.buffer,
+            &mut osc_wire,
+        )
+        .expect("flush OSC 8 links");
+    }
+
+    let screen = buffer_to_string(term.backend().buffer());
+    // Label renders cleanly with ZERO "(https://...)" or blank parens.
+    assert!(screen.contains("272def9"), "{screen}");
+    assert!(
+        !screen.contains("(https://github.com/labcoder/capy-ai/commit/272def9a)"),
+        "raw markdown destination must never appear in visible prose:
+{screen}"
+    );
+    assert!(
+        !screen.contains("272def9 ("),
+        "blank parenthesized suffix must never appear:
+{screen}"
+    );
+    assert!(screen.contains("labcoder/capy-ai#18"), "{screen}");
+
+    // Exact OSC 8 LinkSpans and clickable HitMap rects for all 3 links, and ZERO for code spans/blocks.
+    let urls: Vec<&str> = regions.links.iter().map(|l| l.url.as_str()).collect();
+    assert!(
+        urls.contains(&"https://github.com/labcoder/capy-ai/commit/272def9a"),
+        "missing commit LinkSpan: {urls:?}"
+    );
+    assert!(
+        urls.contains(&"https://github.com/labcoder/capy-ai/pull/18"),
+        "missing owner/repo#18 LinkSpan: {urls:?}"
+    );
+    assert!(
+        urls.contains(&"https://example.com/docs"),
+        "missing bare URL LinkSpan: {urls:?}"
+    );
+    assert!(
+        !urls.iter().any(|u| u.contains("99")
+            || u.contains("77")
+            || u.contains("ignored")
+            || u.contains("codeblock")),
+        "inline code and fenced code blocks must never be linkified: {urls:?}"
+    );
+
+    // OSC 8 wire output preserves actual label characters (never blanks them out!).
+    let wire_str = String::from_utf8(osc_wire).expect("utf8 osc8");
+    assert!(
+        wire_str.contains("https://github.com/labcoder/capy-ai/commit/272def9a"),
+        "missing commit URL in OSC 8 wire output"
+    );
+    assert!(
+        wire_str.contains('2') && wire_str.contains('7') && wire_str.contains('9'),
+        "OSC 8 wire output must re-print exact label characters, got: {wire_str:?}"
+    );
+
+    // Plain left-click on the GitHub ref hit rect opens the PR URL.
+    let (pr_rect, pr_url) = state
+        .layout
+        .links
+        .iter()
+        .find(|(_, u)| u == "https://github.com/labcoder/capy-ai/pull/18")
+        .cloned()
+        .expect("clickable hit rect for labcoder/capy-ai#18");
+    let click_effects = reduce(
+        &mut state,
+        AttachAction::Mouse(mouse_click(pr_rect.x, pr_rect.y)),
+    );
+    assert!(
+        click_effects.contains(&AttachEffect::OpenUrl(pr_url)),
+        "left-clicking link must emit OpenUrl: {click_effects:?}"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mouse_drag_selects_highlights_copies_exact_text_and_supports_y_and_esc() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mut state = AttachState::new("jam_copy_test", false, true);
+    let _ = reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![sample_message(
+                "01M9COPY000000000000000001",
+                MessageSource::Assistant,
+                "Alpha bravo charlie
+
+Delta echo foxtrot",
+                None,
+            )],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(90, 24)).expect("test term");
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("initial draw");
+
+    // Locate "Alpha bravo charlie" in the rendered viewport.
+    let vp = &state.layout.transcript_viewport;
+    let (alpha_col, alpha_row) = (0..vp.rows.len())
+        .find_map(|dy| {
+            let row_str: String = vp.rows[dy].iter().map(String::as_str).collect();
+            row_str.find("Alpha bravo").map(|dx| {
+                (
+                    vp.area.x + u16::try_from(dx).unwrap(),
+                    vp.area.y + u16::try_from(dy).unwrap(),
+                )
+            })
+        })
+        .expect("find Alpha bravo in viewport");
+
+    // 0-distance click does NOT emit CopyToClipboard.
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: alpha_col,
+            row: alpha_row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    let zero_effects = reduce(
+        &mut state,
+        AttachAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: alpha_col,
+            row: alpha_row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(
+        !zero_effects
+            .iter()
+            .any(|e| matches!(e, AttachEffect::CopyToClipboard(_))),
+        "0-distance click must not copy"
+    );
+
+    // Drag across "Alpha bravo" (11 chars: col..=col+10).
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: alpha_col,
+            row: alpha_row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: alpha_col + 10,
+            row: alpha_row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+
+    // Visual selection highlight applies theme.selection() during drag.
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw with active selection");
+    let sel_style = theme.selection();
+    assert_eq!(
+        term.backend()
+            .buffer()
+            .cell((alpha_col, alpha_row))
+            .unwrap()
+            .bg,
+        sel_style.bg.unwrap(),
+        "selected cell must render with theme.selection() background"
+    );
+
+    // Release copies exact plain text and sets calm toast.
+    let up_effects = reduce(
+        &mut state,
+        AttachAction::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: alpha_col + 10,
+            row: alpha_row,
+            modifiers: KeyModifiers::NONE,
+        }),
+    );
+    assert!(
+        up_effects.contains(&AttachEffect::CopyToClipboard("Alpha bravo".to_owned())),
+        "expected CopyToClipboard('Alpha bravo'), got {up_effects:?}"
+    );
+    assert_eq!(state.status_toast.as_deref(), Some("Copied 11 chars"));
+
+    // Pressing 'y' re-copies active selection, and 'Esc' clears it.
+    let y_effects = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Char('y'), KeyModifiers::NONE)),
+    );
+    assert!(y_effects.contains(&AttachEffect::CopyToClipboard("Alpha bravo".to_owned())));
+    let _ = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Esc, KeyModifiers::NONE)),
+    );
+    assert!(state.selection.is_none());
+}
+
+#[test]
+fn clicking_individual_tool_pill_toggles_only_that_tool_call() {
+    let mut state = AttachState::new("jam_tools_test", false, true);
+    let t1 = sample_message(
+        "01M9TOOL000000000000000001",
+        MessageSource::Tool,
+        "first tool output
+line two of tool one",
+        Some("bash"),
+    );
+    let t2 = sample_message(
+        "01M9TOOL000000000000000002",
+        MessageSource::Tool,
+        "second tool output
+line two of tool two",
+        Some("read"),
+    );
+    let _ = reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: vec![t1, t2],
+            subagents: Vec::new(),
+            before_cursor: None,
+        },
+    );
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(90, 24)).expect("test term");
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw collapsed tools");
+    assert_eq!(state.layout.tool_pills.len(), 2);
+    let (pill1_rect, pill1_id) = state.layout.tool_pills[0].clone();
+    assert_eq!(pill1_id, "01M9TOOL000000000000000001");
+
+    // Click ONLY the first tool pill -> expands t1, leaves t2 collapsed.
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(mouse_click(pill1_rect.x + 1, pill1_rect.y)),
+    );
+    assert!(state.is_tool_expanded("01M9TOOL000000000000000001"));
+    assert!(!state.is_tool_expanded("01M9TOOL000000000000000002"));
+
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw with tool 1 expanded");
+    let screen = buffer_to_string(term.backend().buffer());
+    assert!(screen.contains("▾ bash"), "{screen}");
+    assert!(screen.contains("line two of tool one"), "{screen}");
+    assert!(screen.contains("▸ read"), "{screen}");
+    assert!(!screen.contains("line two of tool two"), "{screen}");
+
+    // Clicking pill 1 again collapses it back.
+    let (pill1_rect_again, _) = state.layout.tool_pills[0].clone();
+    let _ = reduce(
+        &mut state,
+        AttachAction::Mouse(mouse_click(pill1_rect_again.x + 1, pill1_rect_again.y)),
+    );
+    assert!(!state.is_tool_expanded("01M9TOOL000000000000000001"));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn scroll_up_triggers_older_history_pagination_preserves_anchor_and_stops_at_beginning() {
+    let mut state = AttachState::new("jam_hist_test", false, true);
+    let initial_msgs: Vec<Message> = (10..30)
+        .map(|i| {
+            sample_message(
+                &format!("01M9HIST0000000000000000{i:02}"),
+                MessageSource::Assistant,
+                &format!("Recent message number {i}"),
+                None,
+            )
+        })
+        .collect();
+    let oldest_cursor = "01M9HIST000000000000000010".to_owned();
+    let _ = reduce(
+        &mut state,
+        AttachAction::InitialLoaded {
+            thread: Box::new(sample_thread(None)),
+            messages: initial_msgs,
+            subagents: Vec::new(),
+            before_cursor: Some(oldest_cursor.clone()),
+        },
+    );
+    assert!(state.has_more_older);
+    assert!(!state.loading_older);
+    assert_eq!(state.oldest_cursor.as_deref(), Some(oldest_cursor.as_str()));
+
+    let theme = Theme::new(true, ColorSupport::TrueColor);
+    let motion = MotionController::new(true);
+    let mut term = Terminal::new(TestBackend::new(80, 18)).expect("test term");
+    let mut regions = widgets::FrameRegions::default();
+    term.draw(|f| {
+        regions = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("initial draw");
+    state.last_viewport_height = regions.viewport_height;
+    state.last_max_scroll = regions.max_scroll;
+    assert!(state.last_max_scroll > 5);
+
+    // Jump to top (Home) -> triggers LoadOlderMessages with oldest ULID cursor.
+    let top_effects = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Home, KeyModifiers::NONE)),
+    );
+    assert!(state.loading_older);
+    assert!(
+        top_effects.contains(&AttachEffect::LoadOlderMessages {
+            thread_id: "jam_hist_test".to_owned(),
+            before: oldest_cursor.clone(),
+        }),
+        "scrolling to top must emit LoadOlderMessages: {top_effects:?}"
+    );
+
+    // While loading_older is true, scrolling up again does NOT double-fire.
+    let dup_effects = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Up, KeyModifiers::NONE)),
+    );
+    assert!(
+        !dup_effects
+            .iter()
+            .any(|e| matches!(e, AttachEffect::LoadOlderMessages { .. })),
+        "must not emit duplicate LoadOlderMessages while already loading"
+    );
+
+    // Top indicator renders "↑ Loading earlier messages…".
+    term.draw(|f| {
+        regions = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw loading indicator");
+    let loading_screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        loading_screen.contains("↑ Loading earlier messages…"),
+        "{loading_screen}"
+    );
+    let anchor_scroll_offset = state.scroll_offset;
+
+    // Older page arrives (including 1 overlapping duplicate message to verify dedup) with before_cursor: None.
+    let mut older_msgs: Vec<Message> = (1..10)
+        .map(|i| {
+            sample_message(
+                &format!("01M9HIST0000000000000000{i:02}"),
+                MessageSource::Assistant,
+                &format!("Earlier message number {i}"),
+                None,
+            )
+        })
+        .collect();
+    // Duplicate of message 10 must be deduplicated cleanly.
+    older_msgs.push(sample_message(
+        "01M9HIST000000000000000010",
+        MessageSource::Assistant,
+        "Recent message number 10",
+        None,
+    ));
+
+    let _ = reduce(
+        &mut state,
+        AttachAction::OlderMessagesLoaded {
+            messages: older_msgs,
+            before_cursor: None,
+        },
+    );
+    assert!(!state.loading_older);
+    assert!(!state.has_more_older);
+    assert_eq!(state.reducer.messages().len(), 29);
+    assert_eq!(state.reducer.messages()[0].id, "01M9HIST000000000000000001");
+    assert_eq!(
+        state.scroll_offset, anchor_scroll_offset,
+        "bottom-anchored scroll_offset must stay unchanged to preserve visible anchor"
+    );
+
+    // Viewport still shows "Recent message number 10" right after prepend (zero jump!).
+    term.draw(|f| {
+        regions = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw after prepend");
+    state.last_max_scroll = regions.max_scroll;
+    let anchored_screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        anchored_screen.contains("Recent message number 10"),
+        "viewport must stay anchored on previously visible message:
+{anchored_screen}"
+    );
+
+    // Scrolling up to the very top now shows "· Beginning of conversation ·" and emits NO more fetches.
+    let end_effects = reduce(
+        &mut state,
+        AttachAction::Key(key(KeyCode::Home, KeyModifiers::NONE)),
+    );
+    assert!(
+        !end_effects
+            .iter()
+            .any(|e| matches!(e, AttachEffect::LoadOlderMessages { .. })),
+        "must stop paginating once has_more_older == false"
+    );
+    term.draw(|f| {
+        let _ = widgets::render(f, &mut state, theme, &motion);
+    })
+    .expect("draw beginning marker");
+    let top_screen = buffer_to_string(term.backend().buffer());
+    assert!(
+        top_screen.contains("· Beginning of conversation ·"),
+        "{top_screen}"
+    );
+    assert!(
+        top_screen.contains("Earlier message number 1"),
+        "{top_screen}"
+    );
 }

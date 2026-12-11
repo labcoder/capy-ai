@@ -13,8 +13,8 @@ use crossterm::style::{
     SetForegroundColor,
 };
 use ratatui::backend::{Backend, ClearType, WindowSize};
-use ratatui::buffer::{Buffer, Cell};
-use ratatui::layout::{Position, Size};
+use ratatui::buffer::{Buffer, Cell, CellDiffOption};
+use ratatui::layout::{Position, Rect, Size};
 use ratatui::style::{Color, Modifier};
 
 use crate::term::OscPolicy;
@@ -130,8 +130,30 @@ impl<B: Backend> Backend for Osc8Backend<B> {
     }
 }
 
+/// Drops any `LinkSpan` whose screen cells intersect an occluding overlay
+/// (such as an open modal or floating `/` slash popup) so post-render OSC 8
+/// stamping never overwrites overlay rows.
+pub fn filter_occluded_links(links: &mut Vec<LinkSpan>, occluding_rects: &[Rect]) {
+    if occluding_rects.is_empty() || links.is_empty() {
+        return;
+    }
+    links.retain(|span| {
+        if span.width == 0 {
+            return false;
+        }
+        let span_rect = Rect::new(span.x, span.y, span.width, 1);
+        !occluding_rects
+            .iter()
+            .any(|occ| occ.width > 0 && occ.height > 0 && occ.intersects(span_rect))
+    });
+}
+
 /// Emits validated OSC 8 sequences for `links` by re-printing pure-text cells
 /// from `buffer` wrapped in OSC 8 open/close sequences.
+///
+/// Callers must pass the just-rendered frame buffer (`CompletedFrame::buffer`),
+/// never Ratatui's post-swap `current_buffer_mut()`, so link cells retain their
+/// exact characters and styling.
 pub fn flush_links<W: Write>(
     policy: OscPolicy,
     links: &[LinkSpan],
@@ -164,7 +186,9 @@ pub fn flush_links<W: Write>(
         let end_x = span.x.saturating_add(span.width).min(area.right());
         queue!(writer, MoveTo(span.x, span.y), Print(&open_seq))?;
         for x in span.x..end_x {
-            if let Some(cell) = buffer.cell((x, span.y)) {
+            if let Some(cell) = buffer.cell((x, span.y))
+                && cell.diff_option != CellDiffOption::Skip
+            {
                 write_styled_cell(writer, cell)?;
             }
         }

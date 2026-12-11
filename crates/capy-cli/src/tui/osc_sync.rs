@@ -223,6 +223,57 @@ pub(crate) fn open_external_url(url: &str) {
         .spawn();
 }
 
+/// Copies `text` to the clipboard via write-only OSC 52 (honoring `policy`)
+/// plus a best-effort detached OS clipboard helper (`pbcopy` / `clip.exe` / `wl-copy` / `xclip`).
+pub(crate) fn copy_to_clipboard(text: &str, policy: OscPolicy) {
+    if text.is_empty() {
+        return;
+    }
+    if let Ok(Some(seq)) = crate::term::osc52::encode(text, policy) {
+        write_raw_stdout(seq.as_bytes());
+    }
+    let payload = text.to_owned();
+    let _ = std::thread::Builder::new()
+        .name("capy-clipboard".to_owned())
+        .spawn(move || {
+            write_os_clipboard(&payload);
+        });
+}
+
+fn write_os_clipboard(text: &str) {
+    #[cfg(target_os = "macos")]
+    let candidates: &[(&str, &[&str])] = &[("pbcopy", &[])];
+
+    #[cfg(target_os = "windows")]
+    let candidates: &[(&str, &[&str])] = &[("clip.exe", &[])];
+
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    let candidates: &[(&str, &[&str])] = &[
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+    ];
+
+    for &(program, args) in candidates {
+        if let Ok(mut child) = Command::new(program)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if let Ok(status) = child.wait()
+                && status.success()
+            {
+                return;
+            }
+        }
+    }
+}
+
 /// Writes raw terminal control bytes directly to stdout and flushes.
 pub(crate) fn write_raw_stdout(bytes: &[u8]) {
     let mut stdout = io::stdout();
