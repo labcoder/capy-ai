@@ -95,7 +95,7 @@ ruby -c /tmp/capy-ai.rb
 ## What the workflow produces
 
 - **GitHub Release**: `capy-v<version>-<target>.tar.gz` per Unix target,
-  `.zip` for Windows, plus `SHA256SUMS.txt`.
+  `.zip` for Windows, `SHA256SUMS.txt`, plus `install.sh` and `install.ps1`.
 - **crates.io**: `capy-api` published first; the workflow waits until the
   version is visible on the index before publishing `capy-ai` (which depends
   on it).

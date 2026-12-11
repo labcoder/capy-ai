@@ -19,15 +19,57 @@ as a live pane next to your editor.
 
 Not affiliated with Capy. Built because a terminal is a good place to work.
 
-## Planned installs
+## Install
 
-None of these are live yet. They are the intended distribution paths:
+### macOS
 
 ```sh
-cargo install capy-ai        # crates.io, builds the `capy` binary
+# Quick install script (SHA-256 verified, installs to ~/.local/bin)
+curl -fsSL https://raw.githubusercontent.com/labcoder/capy-ai/main/install.sh | sh
+
+# Homebrew
 brew install labcoder/tap/capy-ai
-npm install -g @capy-ai/cli  # platform binaries via optionalDependencies
+
+# npm (zero postinstall scripts)
+npm install -g @capy-ai/cli
+
+# Cargo
+cargo install capy-ai
 ```
+
+### Linux / WSL
+
+```sh
+# Quick install script (SHA-256 verified, installs to ~/.local/bin)
+curl -fsSL https://raw.githubusercontent.com/labcoder/capy-ai/main/install.sh | sh
+
+# Homebrew (Linuxbrew)
+brew install labcoder/tap/capy-ai
+
+# npm (zero postinstall scripts)
+npm install -g @capy-ai/cli
+
+# Cargo
+cargo install capy-ai
+```
+
+### Windows
+
+```powershell
+# Quick install script (PowerShell, SHA-256 verified, installs to %LOCALAPPDATA%\capy\bin)
+irm https://raw.githubusercontent.com/labcoder/capy-ai/main/install.ps1 | iex
+
+# npm (zero postinstall scripts)
+npm install -g @capy-ai/cli
+
+# Cargo
+cargo install capy-ai
+```
+
+### Direct binaries
+
+Prebuilt archives (`.tar.gz`, `.zip`), `install.sh`, `install.ps1`, and `SHA256SUMS.txt` are attached to every [GitHub Release](https://github.com/labcoder/capy-ai/releases/latest).
+For the quick install scripts, set `CAPY_VERSION=vX.Y.Z` to pin a release or `CAPY_INSTALL_DIR` to customize the install directory.
 
 ## Quickstart
 

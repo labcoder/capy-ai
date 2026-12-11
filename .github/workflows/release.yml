@@ -133,6 +133,9 @@ jobs:
         working-directory: dist
         run: sha256sum * > SHA256SUMS.txt
 
+      - name: Stage installer scripts
+        run: cp install.sh install.ps1 dist/
+
       - name: Create GitHub release
         if: env.DRY_RUN != 'true'
         env:
